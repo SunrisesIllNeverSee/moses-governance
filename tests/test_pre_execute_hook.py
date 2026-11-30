@@ -72,6 +72,9 @@ class PreExecuteHook(unittest.TestCase):
                     "git clean -fd", "chmod -r notes.txt", "ls -la"):
             self.assertEqual("destructive" in mods[0]._action_concepts(cmd),
                              "destructive" in mods[1]._action_concepts(cmd), cmd)
+        self.assertEqual(mods[0]._CONCEPT_SIGNALS, mods[1]._CONCEPT_SIGNALS)
+        self.assertEqual([p.pattern for p in mods[0]._DESTRUCTIVE_PATTERNS],
+                         [p.pattern for p in mods[1]._DESTRUCTIVE_PATTERNS])
 
     def test_prohibited_and_scout_block(self):
         self.assertEqual(self.bash("High Security", "DEFENSE", "git push origin main"), "deny")
