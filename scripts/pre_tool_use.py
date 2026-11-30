@@ -1,0 +1,259 @@
+#!/usr/bin/env python3
+"""Fail-closed policy adapter for supported Codex PreToolUse event payloads."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shlex
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "moses-governance-mcp"))
+
+try:
+    from governance.engine import GovernanceState, check_action_permitted  # noqa: E402
+    from governance.store import GovernanceStore, GovernanceStoreError  # noqa: E402
+    from governance.audit import AuditLedger, default_ledger_path, prepare_ledger  # noqa: E402
+except Exception as _import_error:  # pragma: no cover - exercised only on broken installs
+    # Never crash open: tell the shell wrapper to block (it allows only when
+    # governance was never configured).
+    print(f"MO§ES governance could not load ({type(_import_error).__name__}: {_import_error})", file=sys.stderr)
+    raise SystemExit(3)
+
+
+_GIT_BRANCH_LIST_FLAGS = {"--list", "-l", "-a", "--all", "-r", "--remotes", "-v", "-vv",
+                          "--verbose", "--show-current", "--no-color", "--color"}
+
+# sed scripts that only print or substitute to stdout. Anything else (w/W/e
+# commands, s///w or s///e flags, in-place edits) is treated as a write.
+_SED_PRINT = re.compile(r"^(?:\d+|\$)?(?:,(?:\d+|\$))?p$|^/[^/]*/p$|^\d+q$|^\$=$")
+_SED_SUBST = re.compile(r"^s(.)(?:(?!\1).)*\1(?:(?!\1).)*\1[gpI0-9]*$")
+
+
+def _sed_is_read_only(args: list[str]) -> bool:
+    scripts: list[str] = []
+    expect_script = False
+    for arg in args:
+        if expect_script:
+            scripts.append(arg)
+            expect_script = False
+        elif arg in {"-e", "--expression"}:
+            expect_script = True
+        elif arg in {"-n", "--quiet", "--silent", "-E", "-r", "--regexp-extended"}:
+            continue
+        elif arg.startswith("-"):
+            return False  # -i, -f, --in-place, and anything unrecognised
+        elif not scripts:
+            scripts.append(arg)
+    if not scripts:
+        return False
+    for script in scripts:
+        for part in (p.strip() for p in script.split(";")):
+            if part and not (_SED_PRINT.match(part) or _SED_SUBST.match(part)):
+                return False
+    return True
+
+
+_ASK_LOOSEN = "__ask_operator_loosen__"
+_ASK_ARCHIVE = "__ask_operator_archive__"
+# This plugin's own MCP server, as Claude Code and other hosts name it.
+_OWN_MCP_PREFIXES = ("mcp__plugin_moses-governance_moses-governance__", "mcp__moses-governance__",
+                     "mcp__moses_governance__")
+# Claude Code tools that read, plan, or delegate without changing anything themselves
+# (a subagent's own tool calls are checked by this hook too).
+_HOST_READ_ONLY = {"skill", "toolsearch", "agent", "task", "askuserquestion", "taskoutput", "taskget",
+                   "tasklist", "bashoutput", "exitplanmode", "enterplanmode", "listmcpresourcestool",
+                   "readmcpresourcetool", "ls", "multiread"}
+_GIT_WRITE_FLAGS = ("-c", "--exec-path", "--config-env", "--output", "--ext-diff", "--textconv")
+_RG_EXEC_FLAGS = ("--pre", "--hostname-bin", "--search-zip", "-z")
+
+
+def _flag_used(words: list[str], flags: tuple[str, ...]) -> bool:
+    return any(w == f or w.startswith(f + "=") or (f.startswith("--") and w.startswith(f)) for w in words for f in flags)
+_PROTECTED = ("data", "hooks", "scripts", "moses-governance-mcp", ".claude-plugin",
+              "plugin.json", "settings.json", "marketplace.json")
+_FILE_TOOLS = {"write", "edit", "multiedit", "notebookedit", "apply_patch", "create", "delete", "move", "rename"}
+
+
+def _own_script(words: list[str], name: str, subcommands: set[str]) -> bool:
+    """True only for this plugin's own script, never a same-named file elsewhere."""
+    if len(words) < 3 or words[0] not in {"python", "python3"} or words[2] not in subcommands:
+        return False
+    try:
+        target = Path(os.path.expandvars(words[1])).expanduser().resolve()
+    except (OSError, RuntimeError):
+        return False
+    return target == (ROOT / "scripts" / name).resolve()
+
+
+def _protected_path(tool_input: dict) -> str:
+    """Return the plugin-owned path a file tool would touch, or ''."""
+    for key in ("file_path", "path", "notebook_path", "target", "destination"):
+        value = tool_input.get(key)
+        if not isinstance(value, str) or not value:
+            continue
+        try:
+            target = Path(os.path.expandvars(value)).expanduser().resolve()
+        except (OSError, RuntimeError):
+            return value
+        for rel in _PROTECTED:
+            base = (ROOT / rel).resolve()
+            if target == base or base in target.parents:
+                return value
+    return ""
+
+
+def _tool_action(tool_name: str, tool_input: dict) -> tuple[bool, str]:
+    name = tool_name.lower()
+    read_only = {"read", "search", "glob", "grep", "list", "web_search", "web_fetch",
+                 "webfetch", "websearch", "notebookread", "todowrite",
+                 "govern_check_action", "govern_get_status", "govern_assemble_context",
+                 "vault_list", "audit_verify", "audit_recent", "audit_hash_session",
+                 "meta_list_proposals", "meta_constitution_status"}
+    leaf = name.rsplit("__", 1)[-1]
+    own_server = name.startswith(_OWN_MCP_PREFIXES)
+    if name in read_only or name in _HOST_READ_ONLY or (own_server and leaf in read_only):
+        return False, ""
+    if own_server and leaf in {"govern_set_mode", "govern_set_posture", "govern_set_role"}:
+        # Governance configuration is the control-plane recovery path. Its
+        # handler still requires a fresh generation/hash and verified store.
+        return False, ""
+    if name == "bash":
+        command = str(tool_input.get("command", ""))
+        # The plugin's own commands are written as "${CLAUDE_PLUGIN_ROOT}/scripts/...",
+        # often across continuation lines. Resolve exactly that variable (nothing
+        # else) before looking for shell metacharacters.
+        root = str(ROOT)
+        command = (command.replace("${CLAUDE_PLUGIN_ROOT}", root)
+                          .replace("$CLAUDE_PLUGIN_ROOT", root)
+                          .replace("\\\n", " "))
+        if re.search(r"[;|&<>`$\n]", command):
+            return True, f"write/update governance state via shell action: {command}"
+        try:
+            words = shlex.split(command)
+        except ValueError:
+            words = []
+        safe_commands = {"pwd", "ls", "cat", "head", "tail"}
+        if words and words[0] in safe_commands:
+            return False, ""
+        # rg --pre / --pre-glob run an arbitrary program on every file.
+        if words and words[0] == "rg" and not _flag_used(words[1:], _RG_EXEC_FLAGS):
+            return False, ""
+        # Accept only harmless git -C <path> prefixes before known read commands.
+        # Do not widen the allowlist for arbitrary git global options.
+        git_words = words[:]
+        while len(git_words) >= 3 and git_words[:2] == ["git", "-C"]:
+            git_words = ["git", *git_words[3:]]
+        if len(git_words) >= 2 and git_words[0] == "git" and git_words[1] in {"status", "diff", "log", "show", "rev-parse"}:
+            if not _flag_used(words[1:], _GIT_WRITE_FLAGS):
+                return False, ""
+        # git branch is read-only only when listing (no -D/-m/-c/new name).
+        if len(words) >= 2 and words[0] == "git" and words[1] == "branch":
+            if all(arg in _GIT_BRANCH_LIST_FLAGS for arg in words[2:]):
+                return False, ""
+        if words and words[0] == "sed" and _sed_is_read_only(words[1:]):
+            return False, ""
+        if words and words[0] == "find" and not any(arg in {"-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"} for arg in words[1:]):
+            return False, ""
+        if _own_script(words, "governance_store.py", {"status", "verify"}):
+            return False, ""
+        if _own_script(words, "governance.py", {"set_state"}):
+            # Any spelling that could reach --operator-confirmed asks the human.
+            if any(w.startswith("--op") for w in words):
+                return True, _ASK_LOOSEN
+            return False, ""
+        if _own_script(words, "audit.py", {"archive"}):
+            return True, _ASK_ARCHIVE
+        if _own_script(words, "audit.py", {"verify", "recent"}):
+            return False, ""
+        if _own_script(words, "governance.py", {"vault_list", "list_modes", "translate_mode"}) or \
+                _own_script(words, "vault.py", {"list"}):
+            return False, ""
+        return True, f"write/update governance state via shell action: {command}"
+    writes = {"bash", "apply_patch", "edit", "write", "create", "delete", "move", "rename"}
+    if name in writes or name.startswith("mcp__"):
+        return True, f"write/update governance state via {json.dumps({'tool_name': tool_name, 'tool_input': tool_input}, ensure_ascii=False)}"
+    return True, f"write/update governance state via {json.dumps({'tool_name': tool_name, 'tool_input': tool_input}, ensure_ascii=False)}"
+
+
+def _decide(decision: str, reason: str) -> int:
+    print(json.dumps({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": decision,
+        "permissionDecisionReason": reason,
+    }}))
+    return 0
+
+
+def main() -> int:
+    raw = sys.stdin.read()
+    try:
+        event = json.loads(raw) if raw.strip() else {}
+    except json.JSONDecodeError:
+        return _decide("deny", "Malformed hook event; protected action could not be classified.")
+    if not isinstance(event, dict):
+        return _decide("deny", "Malformed hook event; protected action could not be classified.")
+    if event:
+        tool_name = event.get("tool_name") or event.get("toolName") or ""
+        tool_input = event.get("tool_input", event.get("toolInput", {}))
+        if not tool_name:
+            return _decide("deny", "Hook event has no tool name; action could not be classified.")
+    else:
+        # Legacy hosts pass the Bash command in the environment instead of stdin.
+        tool_name = os.environ.get("CLAUDE_TOOL_NAME", "")
+        tool_input = {}
+        if os.environ.get("CLAUDE_TOOL_INPUT"):
+            tool_name, tool_input = tool_name or "Bash", {"command": os.environ["CLAUDE_TOOL_INPUT"]}
+        if not tool_name:
+            return _decide("deny", "Empty hook event; action could not be classified.")
+    if not isinstance(tool_input, dict):
+        return _decide("deny", "Hook event tool_input is not an object; action could not be classified.")
+    name = str(tool_name).lower()
+    if name == "bash" and not (isinstance(tool_input.get("command"), str) and tool_input["command"].strip()):
+        return _decide("deny", "Bash event carried no command.")
+    if name in _FILE_TOOLS or name.rsplit("__", 1)[-1] in _FILE_TOOLS:
+        protected = _protected_path(tool_input)
+        if protected:
+            return _decide("deny", f"{tool_name} on MO§ES governance's own files is not allowed: {protected}")
+
+    is_write, action = _tool_action(str(tool_name), tool_input)
+    if not is_write:
+        return 0
+    if action == _ASK_ARCHIVE:
+        return _decide("ask", "MO§ES governance: this archives the audit ledger and starts a new chain. "
+                              "Approve only if you (the operator) asked for it.")
+    if action == _ASK_LOOSEN:
+        return _decide("ask", "MO§ES governance: this loosens the mode, posture or role. "
+                              "Approve only if you (the operator) asked for it.")
+
+    try:
+        store = GovernanceStore()
+        if not store.db_path.exists() and not store.state_path.exists():
+            # Governance is opt-in: until /govern is run, nothing is enforced.
+            print("MO§ES governance is not active yet. Run /govern <mode> to turn it on.", file=sys.stderr)
+            return 0
+        snapshot = store.read()
+        ledger_path = default_ledger_path()
+        prepare_ledger(ledger_path)
+        audit = AuditLedger(ledger_path).verify_integrity()
+        if not audit.get("valid"):
+            raise GovernanceStoreError(f"Audit ledger verification failed: {audit.get('reason', 'unknown error')}")
+        decision = check_action_permitted(action, GovernanceState(**snapshot.state))
+    except Exception as exc:
+        return _decide("deny", f"Governance state could not be verified; protected write blocked "
+                               f"({type(exc).__name__}: {exc}). If the audit ledger is damaged, the operator can run "
+                               f"/audit archive to move it aside and start a new chain.")
+
+    if not decision.get("permitted", False):
+        return _decide("deny", decision.get("reason") or "Action blocked by governance policy.")
+    if decision.get("conditions"):
+        # Permitted only with conditions (e.g. "explicit operator confirmation
+        # before destructive actions"): the operator decides, never a silent allow.
+        return _decide("ask", "MO§ES governance: " + "; ".join(str(c) for c in decision["conditions"]))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
