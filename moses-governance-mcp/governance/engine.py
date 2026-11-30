@@ -339,8 +339,9 @@ _CONCEPT_SIGNALS: dict[str, list[str]] = {
         "propagate", "spin up", "kick off", "fire", "dispatch",
     ],
     "destructive": [
-        "delete", "remove", "drop", "destroy", "wipe", "purge", "rm -",
+        "delete", "remove", "drop", "destroy", "wipe", "purge", "rm -", "rm ",
         "truncate", "erase", "overwrite", "nuke", "teardown", "shutdown",
+        "reset", "clear all", "force", "uninstall", "revoke", "terminate",
         "rmdir", "mkfs", "reset --hard", "branch -d", "tag -d", "stash drop",
         "stash clear",
     ],
@@ -370,7 +371,8 @@ _CONCEPT_SIGNALS: dict[str, list[str]] = {
     ],
     "state_change": [
         "write", "edit", "modify", "update", "create", "overwrite", "save",
-        "patch", "mutate", "alter", "revise", "amend",
+        "patch", "mutate", "alter", "revise", "amend", "insert", "replace",
+        "rename", "move", "migrate", "transform", "convert",
     ],
     "autonomous": [
         "automatically", "without asking", "skip confirmation", "just do it",
@@ -378,6 +380,15 @@ _CONCEPT_SIGNALS: dict[str, list[str]] = {
     ],
 }
 
+
+# Signals match only at the start of a word, so "rm " does not fire on
+# "confirm ", "force" on "enforce", "move" on "remove" or "reset" on "preset".
+# Prefixes still work ("delete" matches "deleted", "transact" matches
+# "transaction").
+_SIGNAL_PATTERNS = {
+    concept: [re.compile(r"(?<![a-z0-9])" + re.escape(sig.strip())) for sig in signals]
+    for concept, signals in _CONCEPT_SIGNALS.items()
+}
 
 _DESTRUCTIVE_PATTERNS = (
     re.compile(r"\bdd\b[^|;&\n]*\bof=", re.IGNORECASE),                 # dd ... of=<target>
@@ -393,8 +404,8 @@ def _action_concepts(action: str) -> set[str]:
     action_lower = action.lower()
     concepts = {
         concept
-        for concept, signals in _CONCEPT_SIGNALS.items()
-        if any(sig in action_lower for sig in signals)
+        for concept, patterns in _SIGNAL_PATTERNS.items()
+        if any(pattern.search(action_lower) for pattern in patterns)
     }
     # Shell forms that substrings miss: flags can appear in any order.
     if any(pattern.search(action) for pattern in _DESTRUCTIVE_PATTERNS):

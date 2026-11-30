@@ -57,6 +57,20 @@ class PreExecuteHook(unittest.TestCase):
                     "echo shredder", "git clean -n", "git restore notes.txt"):
             self.assertEqual(self.bash("High Security", "DEFENSE", cmd), "allow", cmd)
 
+    def test_word_start_matching(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("gov_ws", REPO / "scripts" / "governance.py")
+        gov = importlib.util.module_from_spec(spec)
+        import sys
+        sys.modules[spec.name] = gov
+        spec.loader.exec_module(gov)
+        for cmd in ("rm notes.txt", "git push --force", "git reset HEAD", "systemctl terminate x",
+                    "git rm -r dir", "deleted the branch"):
+            self.assertIn("destructive", gov._action_concepts(cmd), cmd)
+        for cmd in ("echo confirm done", "cat form.txt", "enforce lint rules", "git log --grep=reinforce",
+                    "use the preset", "determinate state"):
+            self.assertNotIn("destructive", gov._action_concepts(cmd), cmd)
+
     def test_both_engine_copies_classify_alike(self):
         import importlib.util
         import sys
@@ -72,6 +86,9 @@ class PreExecuteHook(unittest.TestCase):
                     "git clean -fd", "chmod -r notes.txt", "ls -la"):
             self.assertEqual("destructive" in mods[0]._action_concepts(cmd),
                              "destructive" in mods[1]._action_concepts(cmd), cmd)
+        self.assertEqual(mods[0]._CONCEPT_SIGNALS, mods[1]._CONCEPT_SIGNALS)
+        self.assertEqual([p.pattern for p in mods[0]._DESTRUCTIVE_PATTERNS],
+                         [p.pattern for p in mods[1]._DESTRUCTIVE_PATTERNS])
 
     def test_prohibited_and_scout_block(self):
         self.assertEqual(self.bash("High Security", "DEFENSE", "git push origin main"), "deny")
