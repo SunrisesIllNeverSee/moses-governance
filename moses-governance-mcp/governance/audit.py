@@ -331,7 +331,7 @@ if __name__ == "__main__":
     subparsers = parser.add_subparsers(dest="command")
 
     # log_action subcommand (used by post-execute.sh hook)
-    log_parser = subparsers.add_parser("log_action", help="Append an audit entry")
+    log_parser = subparsers.add_parser("log_action", allow_abbrev=False, help="Append an audit entry")
     log_parser.add_argument("--component", default="hook")
     log_parser.add_argument("--action", default="post_execute")
     log_parser.add_argument("--mode", default="")
@@ -342,17 +342,16 @@ if __name__ == "__main__":
     log_parser.add_argument("--ledger", default=str(default_ledger_path()))
 
     # verify subcommand
-    verify_parser = subparsers.add_parser("verify", help="Verify chain integrity")
+    verify_parser = subparsers.add_parser("verify", allow_abbrev=False, help="Verify chain integrity")
     verify_parser.add_argument("--ledger", default=str(default_ledger_path()))
 
     # recent subcommand
-    recent_parser = subparsers.add_parser("recent", help="Show recent entries")
+    recent_parser = subparsers.add_parser("recent", allow_abbrev=False, help="Show recent entries")
     recent_parser.add_argument("-n", "--n", "--count", dest="n", type=int, default=10)
     recent_parser.add_argument("--ledger", default=str(default_ledger_path()))
 
     # archive subcommand: operator recovery for a damaged ledger
-    archive_parser = subparsers.add_parser(
-        "archive", help="Move a damaged ledger aside and start a new chain (operator only)")
+    archive_parser = subparsers.add_parser("archive", allow_abbrev=False, help="Move a damaged ledger aside and start a new chain (operator only)")
     archive_parser.add_argument("--ledger", default=str(default_ledger_path()))
     archive_parser.add_argument("--operator-confirmed", action="store_true", required=True,
                                 help="Required. The MO§ES hook asks the human to approve this command.")

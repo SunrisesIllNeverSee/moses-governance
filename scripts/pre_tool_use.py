@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT / "moses-governance-mcp"))
 
 try:
     from governance.engine import GovernanceState, check_action_permitted  # noqa: E402
-    from governance.store import GovernanceStore, GovernanceStoreError  # noqa: E402
+    from governance.store import GovernanceStore, GovernanceStoreError, is_marked_active  # noqa: E402
     from governance.audit import AuditLedger, default_ledger_path, prepare_ledger  # noqa: E402
 except Exception as _import_error:  # pragma: no cover - exercised only on broken installs
     # Never crash open: tell the shell wrapper to block (it allows only when
@@ -58,6 +58,38 @@ def _sed_is_read_only(args: list[str]) -> bool:
 
 _ASK_LOOSEN = "__ask_operator_loosen__"
 _ASK_ARCHIVE = "__ask_operator_archive__"
+_ASK_DEACTIVATE = "__ask_operator_deactivate__"
+
+
+def _operator_flag(words: list[str]) -> bool:
+    """Any spelling argparse could expand to --operator-confirmed."""
+    for w in words:
+        flag = w.split("=", 1)[0]
+        if len(flag) > 2 and flag.startswith("--") and "--operator-confirmed".startswith(flag):
+            return True
+    return False
+
+
+def _touches_plugin_files(command: str) -> bool:
+    """Best effort: a shell command that names the plugin's own state, hooks or
+    code, or the activation records in ~/.moses-governance. A plain call to one
+    of the plugin's own scripts is not "touching" them. The backstop for what
+    string matching misses is the activation record: missing state fails closed."""
+    if not re.search(r"[;|&<>`\n]", command):
+        try:
+            words = shlex.split(command)
+        except ValueError:
+            words = []
+        if len(words) >= 2 and words[0] in {"python", "python3"}:
+            try:
+                target = Path(os.path.expandvars(words[1])).expanduser().resolve()
+            except (OSError, RuntimeError):
+                target = None
+            if target is not None and target.parent == (ROOT / "scripts").resolve():
+                return False
+    lowered = command.lower()
+    return (str(ROOT).lower() in lowered or "moses-gov" in lowered
+            or "governance_state" in lowered or "audit_ledger" in lowered)
 # This plugin's own MCP server, as Claude Code and other hosts name it.
 _OWN_MCP_PREFIXES = ("mcp__plugin_moses-governance_moses-governance__", "mcp__moses-governance__",
                      "mcp__moses_governance__")
@@ -88,8 +120,18 @@ def _own_script(words: list[str], name: str, subcommands: set[str]) -> bool:
     return target == (ROOT / "scripts" / name).resolve()
 
 
+def _protected_bases() -> list[Path]:
+    bases = [(ROOT / rel).resolve() for rel in _PROTECTED]
+    home = os.environ.get("MOSES_GOVERNANCE_HOME", "~/.moses-governance")
+    bases.append(Path(os.path.expanduser(home)).resolve())
+    configured = os.environ.get("MOSES_GOVERNANCE_STATE_FILE")
+    if configured:
+        bases.append(Path(os.path.expandvars(configured)).expanduser().resolve().parent)
+    return bases
+
+
 def _protected_path(tool_input: dict) -> str:
-    """Return the plugin-owned path a file tool would touch, or ''."""
+    """Return the governance-owned path a file tool would touch, or ''."""
     for key in ("file_path", "path", "notebook_path", "target", "destination"):
         value = tool_input.get(key)
         if not isinstance(value, str) or not value:
@@ -98,8 +140,7 @@ def _protected_path(tool_input: dict) -> str:
             target = Path(os.path.expandvars(value)).expanduser().resolve()
         except (OSError, RuntimeError):
             return value
-        for rel in _PROTECTED:
-            base = (ROOT / rel).resolve()
+        for base in _protected_bases():
             if target == base or base in target.parents:
                 return value
     return ""
@@ -157,21 +198,27 @@ def _tool_action(tool_name: str, tool_input: dict) -> tuple[bool, str]:
             return False, ""
         if words and words[0] == "find" and not any(arg in {"-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"} for arg in words[1:]):
             return False, ""
-        if _own_script(words, "governance_store.py", {"status", "verify"}):
+        if _own_script(words, "governance_store.py", {"deactivate"}):
+            return True, _ASK_DEACTIVATE
+        if _own_script(words, "governance_store.py", {"status", "verify"}) and not _flag_used(words, ("--state",)):
             return False, ""
         if _own_script(words, "governance.py", {"set_state"}):
-            # Any spelling that could reach --operator-confirmed asks the human.
-            if any(w.startswith("--op") for w in words):
+            if _operator_flag(words):
                 return True, _ASK_LOOSEN
             return False, ""
         if _own_script(words, "audit.py", {"archive"}):
             return True, _ASK_ARCHIVE
-        if _own_script(words, "audit.py", {"verify", "recent"}):
+        if _own_script(words, "audit.py", {"verify", "recent"}) and not _flag_used(words, ("--ledger",)):
             return False, ""
-        if _own_script(words, "governance.py", {"vault_list", "list_modes", "translate_mode"}) or \
-                _own_script(words, "vault.py", {"list"}):
+        if (_own_script(words, "governance.py", {"vault_list", "list_modes", "translate_mode"}) or
+                _own_script(words, "vault.py", {"list"})) and not _flag_used(words, ("--state",)):
             return False, ""
         return True, f"write/update governance state via shell action: {command}"
+    if name in _FILE_TOOLS:
+        # Judge file tools by what they do, not by the words in the file: content
+        # such as "requests.get(url)" must not trip keyword rules.
+        verb = "delete" if name == "delete" else "write/update"
+        return True, f"{verb} a file via {tool_name}"
     writes = {"bash", "apply_patch", "edit", "write", "create", "delete", "move", "rename"}
     if name in writes or name.startswith("mcp__"):
         return True, f"write/update governance state via {json.dumps({'tool_name': tool_name, 'tool_input': tool_input}, ensure_ascii=False)}"
@@ -221,6 +268,9 @@ def main() -> int:
     is_write, action = _tool_action(str(tool_name), tool_input)
     if not is_write:
         return 0
+    if action == _ASK_DEACTIVATE:
+        return _decide("ask", "MO§ES governance: this turns governance off for this install. "
+                              "Approve only if you (the operator) asked for it.")
     if action == _ASK_ARCHIVE:
         return _decide("ask", "MO§ES governance: this archives the audit ledger and starts a new chain. "
                               "Approve only if you (the operator) asked for it.")
@@ -231,9 +281,16 @@ def main() -> int:
     try:
         store = GovernanceStore()
         if not store.db_path.exists() and not store.state_path.exists():
+            if is_marked_active(store.state_path):
+                return _decide("deny", "MO§ES governance was turned on, but its state is missing (moved or deleted). "
+                                       "Protected actions are blocked. Restore the state, or the operator can run "
+                                       "governance_store.py deactivate --operator-confirmed to turn governance off.")
             # Governance is opt-in: until /govern is run, nothing is enforced.
             print("MO§ES governance is not active yet. Run /govern <mode> to turn it on.", file=sys.stderr)
             return 0
+        if name == "bash" and _touches_plugin_files(str(tool_input.get("command", "")).replace("${CLAUDE_PLUGIN_ROOT}", str(ROOT)).replace("$CLAUDE_PLUGIN_ROOT", str(ROOT))):
+            return _decide("deny", "Shell commands may not touch MO§ES governance's own state, hooks or code. "
+                                   "Use the /govern, /posture, /role and /audit commands.")
         snapshot = store.read()
         ledger_path = default_ledger_path()
         prepare_ledger(ledger_path)

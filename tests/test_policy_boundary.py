@@ -5,6 +5,8 @@ import sys
 import tempfile
 import threading
 import unittest
+
+os.environ.setdefault("MOSES_GOVERNANCE_HOME", tempfile.mkdtemp(prefix="moses-gov-home-"))
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]

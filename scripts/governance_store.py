@@ -7,16 +7,33 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "moses-governance-mcp"))
-from governance.store import GovernanceStore, default_state_path
+from governance.store import GovernanceStore, clear_active, default_state_path
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Shared governance state status and recovery", allow_abbrev=False)
-    parser.add_argument("command", choices=("status", "verify", "export", "backup"))
+    parser.add_argument("command", choices=("status", "verify", "export", "backup", "deactivate"))
+    parser.add_argument("--operator-confirmed", action="store_true",
+                        help="Required for deactivate. The MO§ES hook asks the human to approve it.")
     parser.add_argument("--state", default=None, help="Canonical governance state path")
     parser.add_argument("--output", help="SQLite backup destination (backup only)")
     args = parser.parse_args()
-    store = GovernanceStore(args.state or default_state_path())
+    if args.command == "deactivate":
+        # Operator-only: forget that governance was turned on for this state
+        # path, so a missing store means "not set up" again.
+        if not args.operator_confirmed:
+            parser.error("deactivate requires --operator-confirmed")
+        clear_active(args.state or default_state_path())
+        print(json.dumps({"deactivated": True}))
+        return 0
+    state_path = Path(args.state) if args.state else default_state_path()
+    if args.command in {"status", "verify"} and not state_path.exists() \
+            and not state_path.with_suffix(state_path.suffix + ".sqlite3").exists():
+        # Reading status must not create a store (that would switch on SCOUT
+        # before the operator ever ran /govern).
+        print(json.dumps({"initialized": False, "message": "Governance is not active. Run /govern <mode> to start."}))
+        return 0
+    store = GovernanceStore(state_path)
     if args.command == "status":
         report = store.inspect()
         print(json.dumps(report, ensure_ascii=False, indent=2))
