@@ -137,6 +137,36 @@ class PolicyBoundaryTests(unittest.TestCase):
         self.assertEqual(path, (plugin / "moses-governance-mcp" / "data" / "governance_state.json").resolve())
         self.assertEqual(GovernanceStore(path).read().state["posture"], "DEFENSE")
 
+    def test_edited_constitution_file_is_not_trusted(self):
+        from governance import meta
+        target = Path(self.temp.name) / "data_root"
+        target.mkdir()
+        shipped = meta.DATA_DIR / "constitution.json"
+        copy = target / "constitution.json"
+        copy.write_bytes(shipped.read_bytes())
+        original_dir, original_store = meta.DATA_DIR, meta._store
+
+        class EmptyStore:
+            def read_resource(self, _relative):
+                return None
+
+        try:
+            meta.DATA_DIR, meta._store = target, EmptyStore()
+            self.assertTrue(meta._load_json(copy))                 # shipped bytes: trusted
+            copy.write_text('{"version": "edited"}')
+            with self.assertRaises(GovernanceStoreError):          # edited on disk: refused
+                meta._load_json(copy)
+        finally:
+            meta.DATA_DIR, meta._store = original_dir, original_store
+
+    def test_shipped_constitution_matches_pinned_hashes(self):
+        import hashlib
+        from governance import meta
+        for name, digest in meta._SHIPPED_RESOURCES.items():
+            shipped = ROOT / "moses-governance-mcp" / "data" / name
+            self.assertEqual(hashlib.sha256(shipped.read_bytes()).hexdigest(), digest,
+                             f"update _SHIPPED_RESOURCES in meta.py after editing {name}")
+
     def test_approval_fails_closed_for_all_signature_shapes(self):
         for signature in ("", "operator:root", "hmac:" + "a" * 64, "broken"):
             valid, reason = _verify_operator_sig(signature, "proposal")
