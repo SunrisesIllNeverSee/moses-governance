@@ -520,11 +520,11 @@ if __name__ == "__main__":
     subparsers = parser.add_subparsers(dest="command")
 
     # translate_mode subcommand
-    tm = subparsers.add_parser("translate_mode", help="Get constraints for a mode")
+    tm = subparsers.add_parser("translate_mode", allow_abbrev=False, help="Get constraints for a mode")
     tm.add_argument("mode", help="Mode name or alias (e.g. high-security, idk)")
 
     # check_action subcommand
-    ca = subparsers.add_parser("check_action", help="Check if action is permitted")
+    ca = subparsers.add_parser("check_action", allow_abbrev=False, help="Check if action is permitted")
     ca.add_argument("action", help="Action description")
     ca.add_argument("--mode", default=None, help="Override mode (ignored if --state is used)")
     ca.add_argument("--posture", default=None, help="Override posture (ignored if --state is used)")
@@ -532,10 +532,10 @@ if __name__ == "__main__":
     ca.add_argument("--state", default=None, help="Path to governance_state.json to load mode/posture/role")
 
     # list_modes subcommand
-    subparsers.add_parser("list_modes", help="List all available governance modes")
+    subparsers.add_parser("list_modes", allow_abbrev=False, help="List all available governance modes")
 
     # set_state subcommand — persists mode/posture/role to governance_state.json
-    ss = subparsers.add_parser("set_state", help="Write governance state to disk")
+    ss = subparsers.add_parser("set_state", allow_abbrev=False, help="Write governance state to disk")
     ss.add_argument("--mode", default=None, help="Governance mode alias or canonical name")
     ss.add_argument("--posture", default=None, help="SCOUT | DEFENSE | OFFENSE")
     ss.add_argument("--role", default=None, help="Primary | Secondary | Observer")
@@ -544,7 +544,7 @@ if __name__ == "__main__":
     ss.add_argument("--expected-hash", required=True)
 
     # vault_load subcommand — adds a document to vault_documents in state file
-    vl = subparsers.add_parser("vault_load", help="Load a document into the active vault")
+    vl = subparsers.add_parser("vault_load", allow_abbrev=False, help="Load a document into the active vault")
     vl.add_argument("name", help="Document name/identifier")
     vl.add_argument("--category", default="general", help="Document category")
     vl.add_argument("--content", default="", help="Document content (inline)")
@@ -554,14 +554,14 @@ if __name__ == "__main__":
     vl.add_argument("--expected-hash", required=True)
 
     # vault_unload subcommand — removes a document from vault_documents
-    vu = subparsers.add_parser("vault_unload", help="Remove a document from the active vault")
+    vu = subparsers.add_parser("vault_unload", allow_abbrev=False, help="Remove a document from the active vault")
     vu.add_argument("name", help="Document name to remove")
     vu.add_argument("--state", default=None)
     vu.add_argument("--expected-generation", type=int, required=True)
     vu.add_argument("--expected-hash", required=True)
 
     # vault_list subcommand — lists currently loaded vault documents
-    vls = subparsers.add_parser("vault_list", help="List loaded vault documents")
+    vls = subparsers.add_parser("vault_list", allow_abbrev=False, help="List loaded vault documents")
     vls.add_argument("--state", default=None)
 
     args = parser.parse_args()

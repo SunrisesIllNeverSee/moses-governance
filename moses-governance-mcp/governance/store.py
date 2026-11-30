@@ -101,6 +101,32 @@ def _carry_over_plugin_state(path: Path) -> None:
         shutil.copy2(legacy, path)
 
 
+def _activation_marker(state_path: str | Path) -> Path:
+    """A record, kept OUTSIDE the plugin directory, that governance was turned on
+    for this state path. If the state later disappears (moved or deleted by a
+    tool call), the hook fails closed instead of treating it as "never set up"."""
+    home = Path(os.path.expanduser(os.environ.get("MOSES_GOVERNANCE_HOME", "~/.moses-governance")))
+    key = hashlib.sha256(str(Path(state_path).resolve()).encode("utf-8")).hexdigest()[:16]
+    return home / f"active-{key}"
+
+
+def mark_active(state_path: str | Path) -> None:
+    marker = _activation_marker(state_path)
+    try:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(str(Path(state_path).resolve()))
+    except OSError:
+        pass
+
+
+def is_marked_active(state_path: str | Path) -> bool:
+    return _activation_marker(state_path).exists()
+
+
+def clear_active(state_path: str | Path) -> None:
+    _activation_marker(state_path).unlink(missing_ok=True)
+
+
 class GovernanceStore:
     """One transactional store shared by MCP, hooks, and supported CLIs."""
 
@@ -407,6 +433,7 @@ class GovernanceStore:
             projection_snapshot = StateSnapshot(
                 **{**projection_snapshot.__dict__, "projection_error": "; ".join(projection_errors)}
             )
+        mark_active(self.state_path)
         return projection_snapshot
 
     @staticmethod

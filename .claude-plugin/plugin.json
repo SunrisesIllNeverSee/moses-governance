@@ -1,6 +1,6 @@
 {
   "name": "moses-governance",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "displayName": "MO\u00a7ES\u2122 Governance",
   "description": "Governance checks for supported plugin hooks and package-managed MCP/CLI changes. State transitions are generation-checked and recorded in a hash-chained history. Hook coverage depends on host support; arbitrary shell and external writes cannot be intercepted. Permission increases and privileged constitution changes require a trusted operator identity provider, which must be configured separately.",
   "author": {

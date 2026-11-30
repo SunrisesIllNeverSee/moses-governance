@@ -4,6 +4,15 @@ All notable changes to the MO§ES™ Governance plugin will be documented in thi
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioned per [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.1] - 2026-11-30
+
+### Fixed (independent review)
+- Approval bypass: argparse abbreviations such as `--o` reached `--operator-confirmed` without a prompt. Every subcommand now rejects abbreviations, and the hook asks for any spelling argparse could expand.
+- Governance could be switched off by moving or deleting its state with an ordinary shell command. Once governance is on, a record kept outside the plugin (`~/.moses-governance`) makes a missing state fail closed, and shell commands that name the plugin's state, hooks or code are denied. `governance_store.py deactivate --operator-confirmed` (always an approval prompt) turns governance off deliberately.
+- Fresh installs were read-only before `/govern` because the repo shipped a state file; it is no longer shipped, so the opt-in promise holds and pre-1.2 state carries over on upgrade.
+- High Security no longer denies ordinary file edits because of words in the file's content or path; file tools are judged by what they do.
+- `governance_store.py status`/`verify` and `audit.py verify`/`recent` count as read-only only without `--state`/`--ledger`.
+
 ## [1.2.0] - 2026-11-30
 
 ### Changed

@@ -112,7 +112,7 @@ if __name__ == "__main__":
     subparsers = parser.add_subparsers(dest="command")
 
     # load
-    lo = subparsers.add_parser("load", help="Load a document into the vault")
+    lo = subparsers.add_parser("load", allow_abbrev=False, help="Load a document into the vault")
     lo.add_argument("name", help="Document name/identifier")
     lo.add_argument("--category", default="general", help="Document category")
     lo.add_argument("--content", default="", help="Document content (inline)")
@@ -122,28 +122,28 @@ if __name__ == "__main__":
     lo.add_argument("--expected-hash", required=True)
 
     # unload
-    ul = subparsers.add_parser("unload", help="Remove a document from the vault")
+    ul = subparsers.add_parser("unload", allow_abbrev=False, help="Remove a document from the vault")
     ul.add_argument("name", help="Document name to remove")
     ul.add_argument("--state", default=DEFAULT_STATE)
     ul.add_argument("--expected-generation", type=int, required=True)
     ul.add_argument("--expected-hash", required=True)
 
     # list
-    ls = subparsers.add_parser("list", help="List loaded vault documents")
+    ls = subparsers.add_parser("list", allow_abbrev=False, help="List loaded vault documents")
     ls.add_argument("--state", default=DEFAULT_STATE)
 
     # context
-    ctx = subparsers.add_parser("context", help="Get vault context payload for injection")
+    ctx = subparsers.add_parser("context", allow_abbrev=False, help="Get vault context payload for injection")
     ctx.add_argument("--state", default=DEFAULT_STATE)
 
     # clear
-    cl = subparsers.add_parser("clear", help="Clear all vault documents")
+    cl = subparsers.add_parser("clear", allow_abbrev=False, help="Clear all vault documents")
     cl.add_argument("--state", default=DEFAULT_STATE)
     cl.add_argument("--expected-generation", type=int, required=True)
     cl.add_argument("--expected-hash", required=True)
 
     # categories
-    subparsers.add_parser("categories", help="List available document categories")
+    subparsers.add_parser("categories", allow_abbrev=False, help="List available document categories")
 
     args = parser.parse_args()
 

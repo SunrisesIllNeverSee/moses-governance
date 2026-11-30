@@ -203,6 +203,60 @@ class PreExecuteHook(unittest.TestCase):
         recent = subprocess.run(cli + ["recent", "-n", "1", "--ledger", str(ledger)], capture_output=True, text=True, env=env)
         self.assertIn("damaged_ledger_archived", recent.stdout)
 
+    def test_fable_review(self):
+        # 1. every abbreviation of --operator-confirmed asks
+        for flag in ("--o", "--o=1", "--oper"):
+            self.assertEqual(self.bash("High Security", "SCOUT", GOV_CMD + " " + flag), "ask", flag)
+        # 5. file content is not keyword-matched: ordinary code edits pass in High Security
+        self.state.unlink(missing_ok=True)
+        for leftover in self.state.parent.glob("governance_state*"):
+            leftover.unlink()
+        write = {"tool_name": "Write", "tool_input": {"file_path": "/private/tmp/app.py",
+                 "content": "import requests\nr = requests.get(base_url, headers={'api-key': token})"}}
+        self.assertEqual(self.run_hook("High Security", "DEFENSE", write), "allow")
+        # 8. read-only status cannot be pointed at arbitrary paths
+        self.assertEqual(self.bash("High Security", "SCOUT",
+                                   'python3 "${CLAUDE_PLUGIN_ROOT}/scripts/governance_store.py" status --state /tmp/x.json'), "deny")
+        # deactivate always asks
+        self.assertEqual(self.bash("High Security", "SCOUT",
+                                   'python3 "${CLAUDE_PLUGIN_ROOT}/scripts/governance_store.py" deactivate --operator-confirmed'), "ask")
+
+    def test_state_cannot_be_moved_away_to_switch_governance_off(self):
+        sys.path.insert(0, str(REPO / "moses-governance-mcp"))
+        from governance.store import GovernanceStore, mark_active
+        # 2a. once active, shell commands naming the plugin's state are denied
+        self.assertEqual(self.bash("High Security", "DEFENSE",
+                                   f"mv {REPO}/moses-governance-mcp/data /tmp/d2"), "deny")
+        self.assertEqual(self.bash("High Security", "DEFENSE",
+                                   'mv "$CLAUDE_PLUGIN_ROOT/moses-governance-mcp/data" /tmp/d2'), "deny")
+        # 2b. if the state disappears after activation, the hook fails closed
+        GovernanceStore(self.state).read()
+        mark_active(self.state)
+        for leftover in self.state.parent.glob("governance_state*"):
+            leftover.unlink()
+        env = {k: v for k, v in os.environ.items() if k not in {"CLAUDE_TOOL_INPUT", "CLAUDE_TOOL_NAME"}}
+        env.update({"CLAUDE_PLUGIN_ROOT": str(REPO), "MOSES_GOVERNANCE_STATE_FILE": str(self.state),
+                    "MOSES_GOVERNANCE_AUDIT_FILE": str(self.audit)})
+        p = subprocess.run(["bash", str(REPO / "hooks" / "pre-execute.sh")],
+                           input=json.dumps({"tool_name": "Bash", "tool_input": {"command": "rm -rf build"}}),
+                           capture_output=True, text=True, env=env)
+        self.assertEqual(json.loads(p.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_fresh_install_enforces_nothing(self):
+        # 3. no state yet: nothing is enforced (the repo no longer ships a state file)
+        self.assertFalse((REPO / "moses-governance-mcp" / "data" / "governance_state.json").exists()
+                         and "governance_state.json" in subprocess.run(
+                             ["git", "-C", str(REPO), "ls-files", "moses-governance-mcp/data"],
+                             capture_output=True, text=True).stdout)
+        env = {k: v for k, v in os.environ.items() if k not in {"CLAUDE_TOOL_INPUT", "CLAUDE_TOOL_NAME"}}
+        env.update({"CLAUDE_PLUGIN_ROOT": str(REPO), "MOSES_GOVERNANCE_STATE_FILE": str(self.tmp / "none" / "s.json"),
+                    "MOSES_GOVERNANCE_AUDIT_FILE": str(self.audit)})
+        for event in ({"tool_name": "Bash", "tool_input": {"command": "npm test"}},
+                      {"tool_name": "Write", "tool_input": {"file_path": "/tmp/x.txt", "content": "x"}}):
+            p = subprocess.run(["bash", str(REPO / "hooks" / "pre-execute.sh")], input=json.dumps(event),
+                               capture_output=True, text=True, env=env)
+            self.assertEqual((p.returncode, p.stdout), (0, ""), event)
+
 
 if __name__ == "__main__":
     unittest.main()
