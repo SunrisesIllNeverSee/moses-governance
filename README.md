@@ -220,6 +220,8 @@ Three things combine into a moat that no other agent-governance plugin in this s
 
 **HMAC operator identity:** Amendment signatures depend on a shared secret (`MOSES_OPERATOR_SECRET`). No amendment can be applied without that key, but proposals are not yet bound cryptographically to individual operator identities. Per-operator identity scoping is planned for a later version. See [Enterprise Use](docs/ENTERPRISE-USE.md) for full security posture.
 
+**Not a sandbox:** The hook runs from files in the plugin and home directories. In DEFENSE or OFFENSE, where shell writes are allowed, a model set on evading it can still change those files with commands the checks don't recognise. Missing state then fails closed, which makes tampering visible, but it doesn't stop it. For hard isolation use SCOUT, Claude Code's permission rules, or OS-level sandboxing.
+
 **Signal-word concept extraction:** Prohibited-action checks use curated signal words and patterns. This covers many common vectors and paraphrases but is not exhaustive; domain-specific jargon may require tuning. The plugin is designed to complement, not replace, organizational policy and human review.
 
 ## Documentation

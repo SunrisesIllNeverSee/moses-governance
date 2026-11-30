@@ -115,8 +115,10 @@ def mark_active(state_path: str | Path) -> None:
     try:
         marker.parent.mkdir(parents=True, exist_ok=True)
         marker.write_text(str(Path(state_path).resolve()))
-    except OSError:
-        pass
+    except OSError as exc:
+        import sys
+        print(f"MO§ES governance: could not record activation in {marker.parent} ({exc}); "
+              "a missing state will not fail closed.", file=sys.stderr)
 
 
 def is_marked_active(state_path: str | Path) -> bool:

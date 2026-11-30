@@ -6,7 +6,11 @@
 # running (no python3, a crash) blocks the tool call instead of allowing it.
 PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)}"
 STATE="${MOSES_GOVERNANCE_STATE_FILE:-${PLUGIN_ROOT}/moses-governance-mcp/data/governance_state.json}"
-configured() { [ -e "$STATE" ] || [ -e "${STATE}.sqlite3" ] || [ -e "${PLUGIN_ROOT}/data/governance_state.json" ]; }
+MARKERS="${MOSES_GOVERNANCE_HOME:-$HOME/.moses-governance}"
+configured() {
+    [ -e "$STATE" ] || [ -e "${STATE}.sqlite3" ] || [ -e "${PLUGIN_ROOT}/data/governance_state.json" ] ||
+        ls "$MARKERS"/active-* >/dev/null 2>&1
+}
 
 if ! command -v python3 >/dev/null 2>&1; then
     if configured; then

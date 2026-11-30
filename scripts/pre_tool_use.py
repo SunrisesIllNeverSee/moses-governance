@@ -71,9 +71,24 @@ def _operator_flag(words: list[str]) -> bool:
 
 
 def _touches_plugin_files(command: str) -> bool:
-    """A shell command that names the plugin's own state, hooks or code."""
+    """Best effort: a shell command that names the plugin's own state, hooks or
+    code, or the activation records in ~/.moses-governance. A plain call to one
+    of the plugin's own scripts is not "touching" them. The backstop for what
+    string matching misses is the activation record: missing state fails closed."""
+    if not re.search(r"[;|&<>`\n]", command):
+        try:
+            words = shlex.split(command)
+        except ValueError:
+            words = []
+        if len(words) >= 2 and words[0] in {"python", "python3"}:
+            try:
+                target = Path(os.path.expandvars(words[1])).expanduser().resolve()
+            except (OSError, RuntimeError):
+                target = None
+            if target is not None and target.parent == (ROOT / "scripts").resolve():
+                return False
     lowered = command.lower()
-    return (str(ROOT).lower() in lowered or "moses-governance-mcp" in lowered
+    return (str(ROOT).lower() in lowered or "moses-gov" in lowered
             or "governance_state" in lowered or "audit_ledger" in lowered)
 # This plugin's own MCP server, as Claude Code and other hosts name it.
 _OWN_MCP_PREFIXES = ("mcp__plugin_moses-governance_moses-governance__", "mcp__moses-governance__",
@@ -105,8 +120,18 @@ def _own_script(words: list[str], name: str, subcommands: set[str]) -> bool:
     return target == (ROOT / "scripts" / name).resolve()
 
 
+def _protected_bases() -> list[Path]:
+    bases = [(ROOT / rel).resolve() for rel in _PROTECTED]
+    home = os.environ.get("MOSES_GOVERNANCE_HOME", "~/.moses-governance")
+    bases.append(Path(os.path.expanduser(home)).resolve())
+    configured = os.environ.get("MOSES_GOVERNANCE_STATE_FILE")
+    if configured:
+        bases.append(Path(os.path.expandvars(configured)).expanduser().resolve().parent)
+    return bases
+
+
 def _protected_path(tool_input: dict) -> str:
-    """Return the plugin-owned path a file tool would touch, or ''."""
+    """Return the governance-owned path a file tool would touch, or ''."""
     for key in ("file_path", "path", "notebook_path", "target", "destination"):
         value = tool_input.get(key)
         if not isinstance(value, str) or not value:
@@ -115,8 +140,7 @@ def _protected_path(tool_input: dict) -> str:
             target = Path(os.path.expandvars(value)).expanduser().resolve()
         except (OSError, RuntimeError):
             return value
-        for rel in _PROTECTED:
-            base = (ROOT / rel).resolve()
+        for base in _protected_bases():
             if target == base or base in target.parents:
                 return value
     return ""
@@ -186,8 +210,8 @@ def _tool_action(tool_name: str, tool_input: dict) -> tuple[bool, str]:
             return True, _ASK_ARCHIVE
         if _own_script(words, "audit.py", {"verify", "recent"}) and not _flag_used(words, ("--ledger",)):
             return False, ""
-        if _own_script(words, "governance.py", {"vault_list", "list_modes", "translate_mode"}) or \
-                _own_script(words, "vault.py", {"list"}):
+        if (_own_script(words, "governance.py", {"vault_list", "list_modes", "translate_mode"}) or
+                _own_script(words, "vault.py", {"list"})) and not _flag_used(words, ("--state",)):
             return False, ""
         return True, f"write/update governance state via shell action: {command}"
     if name in _FILE_TOOLS:

@@ -26,7 +26,14 @@ def main() -> int:
         clear_active(args.state or default_state_path())
         print(json.dumps({"deactivated": True}))
         return 0
-    store = GovernanceStore(args.state or default_state_path())
+    state_path = Path(args.state) if args.state else default_state_path()
+    if args.command in {"status", "verify"} and not state_path.exists() \
+            and not state_path.with_suffix(state_path.suffix + ".sqlite3").exists():
+        # Reading status must not create a store (that would switch on SCOUT
+        # before the operator ever ran /govern).
+        print(json.dumps({"initialized": False, "message": "Governance is not active. Run /govern <mode> to start."}))
+        return 0
+    store = GovernanceStore(state_path)
     if args.command == "status":
         report = store.inspect()
         print(json.dumps(report, ensure_ascii=False, indent=2))

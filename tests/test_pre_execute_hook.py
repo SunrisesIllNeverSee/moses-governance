@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
+os.environ.setdefault("MOSES_GOVERNANCE_HOME", tempfile.mkdtemp(prefix="moses-gov-home-"))
 GOV_CMD = 'python3 "${CLAUDE_PLUGIN_ROOT}/scripts/governance.py" set_state --posture DEFENSE'
 
 
@@ -214,6 +215,15 @@ class PreExecuteHook(unittest.TestCase):
         write = {"tool_name": "Write", "tool_input": {"file_path": "/private/tmp/app.py",
                  "content": "import requests\nr = requests.get(base_url, headers={'api-key': token})"}}
         self.assertEqual(self.run_hook("High Security", "DEFENSE", write), "allow")
+        self.assertTrue(self.state.exists())                       # governance was active for that check
+        self.assertEqual(self.run_hook("High Security", "DEFENSE",
+                                       {"tool_name": "Write", "tool_input": {"file_path": str(self.state)}}), "deny")
+        # own-script vault commands are not blocked by the plugin-files guard
+        self.assertNotEqual(self.bash("High Security", "DEFENSE",
+                                      'python3 "${CLAUDE_PLUGIN_ROOT}/scripts/vault.py" load --name d --content x'), "deny")
+        self.assertEqual(self.bash("High Security", "DEFENSE", "rm -rf ~/.moses-governance"), "deny")
+        self.assertEqual(self.bash("High Security", "SCOUT",
+                                   'python3 "${CLAUDE_PLUGIN_ROOT}/scripts/governance_store.py" status --state=/tmp/x.json'), "deny")
         # 8. read-only status cannot be pointed at arbitrary paths
         self.assertEqual(self.bash("High Security", "SCOUT",
                                    'python3 "${CLAUDE_PLUGIN_ROOT}/scripts/governance_store.py" status --state /tmp/x.json'), "deny")
