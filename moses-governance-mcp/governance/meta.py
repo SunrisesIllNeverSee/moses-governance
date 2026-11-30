@@ -126,6 +126,15 @@ def _verify_operator_sig(operator_signature: str, proposal_id: str) -> tuple[boo
     return False, "Privileged approval disabled: trusted operator identity provider is not configured."
 
 
+# SHA-256 of the constitution files this release ships. Until an amendment
+# commits a governed copy into the store, only these exact shipped files are
+# trusted; an edited file on disk is ignored rather than given authority.
+_SHIPPED_RESOURCES = {
+    "constitution.json": "629d5dd05b33eb4c75c0596b9ddc9b2348abe3c38be1cdf6044477b781ed0b98",
+    "core_principles.json": "ea00e667084365caf46634506e1ad2cd2c040216e0f9bc8f0b5ca3ce507fd500",
+}
+
+
 def _load_json(path: Path) -> dict:
     try:
         relative = path.resolve().relative_to(DATA_DIR.resolve()).as_posix()
@@ -137,7 +146,11 @@ def _load_json(path: Path) -> dict:
             return json.loads(data)
     if not path.exists():
         return {}
-    return json.loads(path.read_text())
+    raw = path.read_bytes()
+    if relative in _SHIPPED_RESOURCES and hashlib.sha256(raw).hexdigest() != _SHIPPED_RESOURCES[relative]:
+        # Not in the verified store and not the shipped file: unverified.
+        return {}
+    return json.loads(raw)
 
 
 def _load_core_principles() -> dict:

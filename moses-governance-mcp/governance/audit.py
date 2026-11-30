@@ -264,6 +264,70 @@ def format_for_onchain(
     return memo
 
 
+def verify_appended(path: str | Path) -> dict:
+    """Verify only what was appended since the last successful check.
+
+    The PreToolUse hook runs on every tool call, so it must not re-hash the
+    whole ledger each time. A sidecar ``<ledger>.verified`` remembers the byte
+    offset, last hash, next id and the last line already verified. If the file
+    shrank or that last line changed, this falls back to a full
+    ``verify_integrity``. Full verification also runs on every state transition
+    and on ``audit.py verify``.
+    """
+    path = Path(path)
+    cache_path = path.with_name(path.name + ".verified")
+    if not path.exists():
+        return {"valid": True, "entries_checked": 0, "first_failure": None}
+
+    def full() -> dict:
+        ledger = AuditLedger(path)
+        result = ledger.verify_integrity()
+        if result.get("valid"):
+            raw = path.read_bytes()
+            lines = raw.rstrip(b"\n").split(b"\n") if raw.strip() else []
+            cache_path.write_text(json.dumps({
+                "offset": len(raw),
+                "last_hash": ledger._entries[-1]["hash"] if ledger._entries else "0" * 64,
+                "next_id": len(ledger._entries),
+                "tail": lines[-1].decode("utf-8") if lines else "",
+            }))
+        return result
+
+    try:
+        cache = json.loads(cache_path.read_text())
+        offset, last_hash, next_id, tail = cache["offset"], cache["last_hash"], cache["next_id"], cache["tail"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return full()
+    size = path.stat().st_size
+    tail_bytes = (tail + "\n").encode("utf-8") if tail else b""
+    if size < offset or offset < len(tail_bytes):
+        return full()
+    with path.open("rb") as f:
+        f.seek(offset - len(tail_bytes))
+        if f.read(len(tail_bytes)) != tail_bytes:
+            return full()
+        appended = f.read()
+    checked = 0
+    for line in appended.split(b"\n"):
+        if not line:
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            return {"valid": False, "entries_checked": next_id, "first_failure": next_id,
+                    "reason": "malformed ledger record"}
+        if (not isinstance(entry, dict) or entry.get("id") != next_id
+                or entry.get("previous_hash") != last_hash
+                or entry.get("hash") != AuditLedger._hash_entry(None, entry)):
+            return {"valid": False, "entries_checked": next_id, "first_failure": next_id,
+                    "reason": "appended entry does not continue the chain"}
+        last_hash, next_id, tail, checked = entry["hash"], next_id + 1, line.decode("utf-8"), checked + 1
+    if appended and not appended.endswith(b"\n"):
+        return full()  # a write in progress; let the full check decide
+    cache_path.write_text(json.dumps({"offset": size, "last_hash": last_hash, "next_id": next_id, "tail": tail}))
+    return {"valid": True, "entries_checked": checked, "first_failure": None, "incremental": True}
+
+
 LEDGER_FORMAT = "2"
 
 
