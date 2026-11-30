@@ -45,7 +45,7 @@ The transition is recorded in the shared history. Role values are policy metadat
 
 When invoked with no argument, run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/governance_store.py" status` and display the current role + its configured behavior.
 
-Without a trusted operator identity provider, role promotions are rejected. Configure an operator-only identity provider before changing to a more authoritative role.
+**Loosening (operator approval).** Moving to a less restrictive setting needs a human: SCOUT → DEFENSE/OFFENSE, a higher role, or any mode other than High Security. Add `--operator-confirmed` to the `set_state` command only when the operator asked for this change in this conversation. The MO§ES hook always stops that command and Claude Code asks the operator to approve it; the approval is recorded in the transition history. The MCP tools can only tighten settings. Tightening needs no flag.
 
 ## Sequence Enforcement
 

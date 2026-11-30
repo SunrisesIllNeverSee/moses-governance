@@ -73,6 +73,6 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/governance_store.py" status
 ```
 Display current mode + its active constraints.
 
-Without a trusted operator identity provider, the shared policy boundary accepts only High Security as a mode change. Other mode changes require the operator-only identity setup described in the MCP README; a fresh generation/hash alone is not operator authorization.
+**Loosening (operator approval).** Moving to a less restrictive setting needs a human: SCOUT → DEFENSE/OFFENSE, a higher role, or any mode other than High Security. Add `--operator-confirmed` to the `set_state` command only when the operator asked for this change in this conversation. The MO§ES hook always stops that command and Claude Code asks the operator to approve it; the approval is recorded in the transition history. The MCP tools can only tighten settings. Tightening needs no flag.
 
 See `references/modes.md` for full constraint definitions.

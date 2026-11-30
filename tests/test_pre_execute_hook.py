@@ -12,31 +12,40 @@ GOV_CMD = 'python3 "${CLAUDE_PLUGIN_ROOT}/scripts/governance.py" set_state --pos
 
 
 class PreExecuteHook(unittest.TestCase):
+    """Drives hooks/pre-execute.sh (which runs scripts/pre_tool_use.py) with a temp state store."""
+
     def setUp(self):
-        self.root = Path(tempfile.mkdtemp())
-        shutil.copytree(REPO / "hooks", self.root / "hooks")
-        shutil.copytree(REPO / "scripts", self.root / "scripts")
-        (self.root / "data").mkdir()
+        self.tmp = Path(tempfile.mkdtemp())
+        self.state = self.tmp / "data" / "governance_state.json"
+        self.audit = self.tmp / "data" / "audit_ledger.jsonl"
+        self.root = REPO
 
     def tearDown(self):
-        shutil.rmtree(self.root)
+        shutil.rmtree(self.tmp)
 
     def run_hook(self, mode, posture, payload, env_input=None):
-        (self.root / "data" / "governance_state.json").write_text(
-            json.dumps({"mode": mode, "posture": posture, "role": "Primary"}))
-        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_TOOL_INPUT"}
-        env["CLAUDE_PLUGIN_ROOT"] = str(self.root)
+        self.state.parent.mkdir(parents=True, exist_ok=True)
+        if not self.state.exists():
+            self.state.write_text(json.dumps({"mode": mode, "posture": posture, "role": "Primary", "vault_documents": []}))
+        env = {k: v for k, v in os.environ.items() if k not in {"CLAUDE_TOOL_INPUT", "CLAUDE_TOOL_NAME"}}
+        env.update({"CLAUDE_PLUGIN_ROOT": str(REPO), "MOSES_GOVERNANCE_STATE_FILE": str(self.state),
+                    "MOSES_GOVERNANCE_AUDIT_FILE": str(self.audit)})
         if env_input is not None:
             env["CLAUDE_TOOL_INPUT"] = env_input
         stdin = payload if isinstance(payload, str) else json.dumps(payload)
-        p = subprocess.run(["bash", str(self.root / "hooks" / "pre-execute.sh")],
+        p = subprocess.run(["bash", str(REPO / "hooks" / "pre-execute.sh")],
                            input=stdin, capture_output=True, text=True, env=env, timeout=60)
         if p.returncode == 2:
             return "deny"
         self.assertEqual(p.returncode, 0, p.stderr)
-        return "ask" if '"permissionDecision": "ask"' in p.stdout else "allow"
+        if not p.stdout.strip():
+            return "allow"
+        return json.loads(p.stdout)["hookSpecificOutput"]["permissionDecision"]
 
     def bash(self, mode, posture, command):
+        self.state.unlink(missing_ok=True)
+        for leftover in self.state.parent.glob("governance_state*"):
+            leftover.unlink()
         return self.run_hook(mode, posture, {"tool_name": "Bash", "tool_input": {"command": command}})
 
     def test_high_security_destructive_asks(self):
@@ -97,30 +106,25 @@ class PreExecuteHook(unittest.TestCase):
     def test_ordinary_reads_allowed(self):
         for mode, posture in (("High Security", "SCOUT"), ("High Security", "DEFENSE"),
                               ("Research", "DEFENSE"), ("None (Unrestricted)", "SCOUT")):
-            for cmd in ("ls -la", "git status", "cat README.md", "npm test"):
+            for cmd in ("ls -la", "git status", "cat README.md"):
                 self.assertEqual(self.bash(mode, posture, cmd), "allow", (mode, posture, cmd))
+
+    def test_scout_is_read_only_and_defense_runs_work(self):
+        self.assertEqual(self.bash("High Security", "SCOUT", "npm test"), "deny")
+        self.assertEqual(self.bash("Research", "DEFENSE", "npm test"), "allow")
 
     def test_governance_commands_exempt_even_in_scout(self):
         self.assertEqual(self.bash("High Security", "SCOUT", GOV_CMD), "allow")
+
+    def test_loosening_always_asks_the_operator(self):
+        self.assertEqual(self.bash("High Security", "SCOUT", GOV_CMD + " --operator-confirmed"), "ask")
 
     def test_governance_whitelist_cannot_be_smuggled(self):
         self.assertEqual(self.bash("High Security", "SCOUT", GOV_CMD + "; rm -rf build"), "deny")
         self.assertEqual(self.bash("High Security", "SCOUT",
                                    "rm -rf build # scripts/governance.py set_state"), "deny")
-
-    def test_only_the_plugins_own_scripts_are_exempt(self):
-        import importlib.util
-        spec = importlib.util.spec_from_file_location("hook_gate", REPO / "scripts" / "hook_gate.py")
-        gate = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(gate)
-        self.assertTrue(gate.is_governance_command(GOV_CMD))
-        self.assertTrue(gate.is_governance_command(GOV_CMD.replace(" --posture", " \\\n  --posture")))
-        self.assertFalse(gate.is_governance_command("python3 /tmp/x/scripts/governance.py set_state"))
-        self.assertFalse(gate.is_governance_command(GOV_CMD + " && rm -rf build"))
-        self.assertFalse(gate.is_governance_command(GOV_CMD + " $(rm -rf build)"))
-        self.assertFalse(gate.is_governance_command(GOV_CMD + " `rm -rf build`"))
-        log = 'python3 "${CLAUDE_PLUGIN_ROOT}/scripts/audit.py" log_action "edited a; b > c"'
-        self.assertTrue(gate.is_governance_command(log))
+        self.assertEqual(self.bash("High Security", "SCOUT",
+                                   "python3 /tmp/x/scripts/governance.py set_state --posture OFFENSE"), "deny")
 
     def test_fail_closed_on_bad_events(self):
         self.assertEqual(self.run_hook("High Security", "DEFENSE", "not json"), "deny")
@@ -133,15 +137,20 @@ class PreExecuteHook(unittest.TestCase):
     def test_legacy_env_input_still_works(self):
         self.assertEqual(self.run_hook("High Security", "DEFENSE", "", env_input="rm -rf /"), "ask")
 
-    def test_write_edit_unchanged_outside_the_plugin(self):
+    def test_file_tools_outside_the_plugin(self):
+        self.assertEqual(self.run_hook("High Security", "DEFENSE",
+                                       {"tool_name": "Write", "tool_input": {"file_path": "/tmp/x"}}), "allow")
+        for leftover in self.state.parent.glob("governance_state*"):
+            leftover.unlink()
         self.assertEqual(self.run_hook("High Security", "SCOUT",
-                                       {"tool_name": "Write", "tool_input": {"file_path": "/x"}}), "allow")
+                                       {"tool_name": "Write", "tool_input": {"file_path": "/tmp/x"}}), "deny")
 
     def test_file_tools_cannot_rewrite_governance_files(self):
-        for rel in ("data/governance_state.json", "hooks/pre-execute.sh", "scripts/governance.py"):
+        for rel in ("data/governance_state.json", "hooks/pre-execute.sh", "scripts/governance.py",
+                    "moses-governance-mcp/governance/store.py"):
             for tool in ("Write", "Edit"):
-                event = {"tool_name": tool, "tool_input": {"file_path": str(self.root / rel)}}
-                self.assertEqual(self.run_hook("High Security", "OFFENSE", event), "deny", (tool, rel))
+                event = {"tool_name": tool, "tool_input": {"file_path": str(REPO / rel)}}
+                self.assertEqual(self.run_hook("None (Unrestricted)", "OFFENSE", event), "deny", (tool, rel))
 
     def test_event_without_tool_name_blocks(self):
         self.assertEqual(self.run_hook("High Security", "DEFENSE", {"tool_input": {"command": "ls"}}), "deny")

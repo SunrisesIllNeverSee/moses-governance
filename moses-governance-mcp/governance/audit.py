@@ -92,6 +92,7 @@ class AuditLedger:
         Returns:
             The complete audit entry with hash.
         """
+        prepare_ledger(self._path)
         lock_path = self._path.with_suffix(self._path.suffix + ".lock")
         lock_path.parent.mkdir(parents=True, exist_ok=True)
         with lock_path.open("a+") as lock:
@@ -259,6 +260,45 @@ def format_for_onchain(
         memo += f"|{session_id}"
     # Solana memo max is ~566 bytes, this is well under
     return memo
+
+
+LEDGER_FORMAT = "2"
+
+
+def prepare_ledger(path: str | Path) -> None:
+    """One-time upgrade of a ledger written before strict verification.
+
+    Ledgers created by this version carry a ``<ledger>.format`` marker and are
+    verified strictly forever. A ledger without the marker predates it: if it
+    verifies, it is adopted as is; if it does not (older versions skipped blank
+    or malformed lines and wrote without a lock), it is moved aside to
+    ``<name>.legacy-<UTC>.jsonl`` and a new chain starts whose first entry
+    records the archived file's name, SHA-256 and failure reason. Nothing is
+    deleted.
+    """
+    path = Path(path)
+    marker = path.with_name(path.name + ".format")
+    if marker.exists():
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.exists():
+        marker.write_text(LEDGER_FORMAT)
+        return
+    integrity = AuditLedger(path).verify_integrity()
+    if integrity.get("valid"):
+        marker.write_text(LEDGER_FORMAT)
+        return
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    archive = path.with_name(f"{path.stem}.legacy-{stamp}{path.suffix}")
+    os.replace(path, archive)
+    marker.write_text(LEDGER_FORMAT)
+    AuditLedger(path).log_action(
+        component="audit",
+        action="legacy_ledger_archived",
+        detail={"archived_to": archive.name, "sha256": digest,
+                "reason": integrity.get("reason"), "entries_checked": integrity.get("entries_checked")},
+    )
 
 
 def default_ledger_path() -> Path:

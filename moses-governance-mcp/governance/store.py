@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import sqlite3
 import tempfile
 import time
@@ -83,7 +84,21 @@ def default_state_path() -> Path:
     configured = os.environ.get("MOSES_GOVERNANCE_STATE_FILE")
     if configured:
         return Path(os.path.expandvars(configured)).expanduser().resolve()
-    return (Path(__file__).resolve().parent.parent / "data" / "governance_state.json")
+    path = Path(__file__).resolve().parent.parent / "data" / "governance_state.json"
+    _carry_over_plugin_state(path)
+    return path
+
+
+def _carry_over_plugin_state(path: Path) -> None:
+    """One-time upgrade: plugin versions before the shared store kept state in
+    <plugin root>/data/governance_state.json. Copy it into the store location
+    so an upgrade keeps the operator's mode, posture and role."""
+    if path.exists() or path.with_suffix(path.suffix + ".sqlite3").exists():
+        return
+    legacy = Path(__file__).resolve().parents[2] / "data" / "governance_state.json"
+    if legacy.is_file():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(legacy, path)
 
 
 class GovernanceStore:
@@ -243,8 +258,17 @@ class GovernanceStore:
         resource_updates: dict[str, str | bytes | None] | None = None,
         actor: str = "local-tool",
         detail: dict[str, Any] | None = None,
+        operator_confirmed: bool = False,
     ) -> StateSnapshot:
-        """Atomically commit state/resource changes and their hash-chained record."""
+        """Atomically commit state/resource changes and their hash-chained record.
+
+        ``operator_confirmed`` allows a less restrictive mode, posture or role.
+        Only the CLI sets it (``set_state --operator-confirmed``), and the
+        PreToolUse hook always turns that command into a Claude Code "ask", so
+        a human approves every loosening. The MCP tools never set it.
+        """
+        if operator_confirmed:
+            detail = {**(detail or {}), "operator_confirmed": True}
         if not isinstance(expected_generation, int) or expected_generation < 0:
             raise StaleStateError("A non-negative expected_generation is required.")
         if not isinstance(expected_hash, str) or len(expected_hash) != 64:
@@ -314,7 +338,8 @@ class GovernanceStore:
 
             next_state = {**current.state, **updates}
             self._validate_state(next_state)
-            self._authorize_state_delta(current.state, next_state)
+            if not operator_confirmed:
+                self._authorize_state_delta(current.state, next_state)
             normalized_resources: dict[str, bytes | None] = {}
             resource_hashes: dict[str, str | None] = {}
             for rel, content in resource_updates.items():

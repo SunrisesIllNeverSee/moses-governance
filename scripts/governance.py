@@ -546,6 +546,8 @@ if __name__ == "__main__":
     ss.add_argument("--state", default=None, help="Path to governance_state.json")
     ss.add_argument("--expected-generation", type=int, required=True)
     ss.add_argument("--expected-hash", required=True)
+    ss.add_argument("--operator-confirmed", action="store_true",
+                    help="Allow a less restrictive mode/posture/role. The hook asks the human to approve this command.")
 
     # vault_load subcommand — adds a document to vault_documents in state file
     vl = subparsers.add_parser("vault_load", help="Load a document into the active vault")
@@ -614,7 +616,7 @@ if __name__ == "__main__":
             s["role"] = _role_map.get(args.role.lower(), args.role)
         if "vault_documents" not in s:
             s["vault_documents"] = []
-        result = store.transition("cli.set_state", updates={k: s[k] for k in ("mode", "posture", "role") if k in s and ((k == "mode" and args.mode is not None) or (k == "posture" and args.posture is not None) or (k == "role" and args.role is not None))}, expected_generation=args.expected_generation, expected_hash=args.expected_hash, actor="governance-cli", detail={"command": "set_state"})
+        result = store.transition("cli.set_state", updates={k: s[k] for k in ("mode", "posture", "role") if k in s and ((k == "mode" and args.mode is not None) or (k == "posture" and args.posture is not None) or (k == "role" and args.role is not None))}, expected_generation=args.expected_generation, expected_hash=args.expected_hash, actor="governance-cli", detail={"command": "set_state"}, operator_confirmed=args.operator_confirmed)
         print(_json.dumps({"updated": True, "state": {k: v for k, v in result.state.items() if k != "vault_documents"}, **result.public_metadata()}))
 
     elif args.command == "vault_load":

@@ -45,7 +45,7 @@ The transition is recorded in the shared history. Hook coverage applies only to 
 
 When invoked with no argument, run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/governance_store.py" status` and display the current posture + its transaction policy.
 
-Without a trusted operator identity provider, posture increases are rejected. In particular, SCOUT cannot be raised to DEFENSE or OFFENSE. The supported recovery path allows a posture demotion; configure an operator-only identity provider before enabling escalation.
+**Loosening (operator approval).** Moving to a less restrictive setting needs a human: SCOUT → DEFENSE/OFFENSE, a higher role, or any mode other than High Security. Add `--operator-confirmed` to the `set_state` command only when the operator asked for this change in this conversation. The MO§ES hook always stops that command and Claude Code asks the operator to approve it; the approval is recorded in the transition history. The MCP tools can only tighten settings. Tightening needs no flag.
 
 ## Interaction with Governance Mode
 

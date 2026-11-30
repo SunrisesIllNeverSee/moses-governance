@@ -4,6 +4,24 @@ All notable changes to the MO§ES™ Governance plugin will be documented in thi
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioned per [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased] - 2026-11-30
+
+### Changed
+- Governance hardening (PR #2) merged onto the live hook work (#3, #5, #6): one transactional, hash-chained state store shared by the hook, CLI and MCP server; one all-tool PreToolUse hook (`scripts/pre_tool_use.py`) replaces the Bash-only `scripts/hook_gate.py`.
+- Conditional permits (e.g. High Security "confirm before destructive actions") return `ask`, never a silent allow.
+- Governance is opt-in: before `/govern` creates the store, the hook enforces nothing. Once configured, unverifiable state fails closed.
+
+### Added
+- Operator-approved loosening: `set_state --operator-confirmed` lifts SCOUT, raises role or relaxes mode; the hook always turns that command into a Claude Code approval prompt. MCP tools can only tighten.
+- Write/Edit and other file tools cannot modify the plugin's own files (data, hooks, scripts, MCP server, manifests).
+- One-time upgrade: state from `<plugin>/data/governance_state.json` is carried into the store; a pre-upgrade audit ledger that fails strict verification is archived (`*.legacy-<UTC>.jsonl`, SHA-256 recorded in the new chain's first entry), never deleted.
+
+### Fixed
+- Read-only allowlist escapes: `rg --pre`, sed `w`/`e`, `find -fls`/`-fprint0`, `git branch -D`/`-m`/new branch.
+- Script exemptions accept only this plugin's own scripts, not same-named files elsewhere.
+- Claude Code tool names WebFetch/WebSearch/NotebookRead/TodoWrite recognised as read-only.
+- Malformed events (no tool name, non-object input, empty Bash command) are denied.
+
 ## [1.1.0] - 2026-03-11
 
 ### Added

@@ -22,6 +22,13 @@ class PolicyBoundaryTests(unittest.TestCase):
         self.state_file = Path(self.temp.name) / "data" / "governance_state.json"
         self.store = GovernanceStore(self.state_file)
 
+    def init_default_store(self):
+        """Create the store in its default state (what /govern does first)."""
+        self.state_file.parent.mkdir(parents=True, exist_ok=True)
+        self.state_file.write_text(json.dumps({"mode": "None (Unrestricted)", "posture": "SCOUT", "role": "Primary", "vault_documents": []}))
+        self.store = GovernanceStore(self.state_file)
+        self.store.read()
+
     def use_offense_fixture(self):
         self.state_file.parent.mkdir(parents=True, exist_ok=True)
         self.state_file.write_text(json.dumps({"mode": "High Security", "posture": "OFFENSE", "role": "Primary", "vault_documents": []}))
@@ -79,12 +86,56 @@ class PolicyBoundaryTests(unittest.TestCase):
     def test_audit_malformed_line_is_reported_and_append_refused(self):
         path = Path(self.temp.name) / "bad.jsonl"
         path.write_text('{"id":0}\nnot-json\n')
+        (Path(self.temp.name) / "bad.jsonl.format").write_text("2")  # a current-format ledger
         ledger = AuditLedger(path)
         report = ledger.verify_integrity()
         self.assertFalse(report["valid"])
         self.assertEqual(report["line"], 2)
         with self.assertRaises(ValueError):
             ledger.log_action("test", "append", {})
+
+    def test_pre_upgrade_ledger_is_archived_not_fatal(self):
+        from governance.audit import prepare_ledger
+        path = Path(self.temp.name) / "old.jsonl"
+        path.write_text('{"id":0}\n\nnot-json\n')  # what older unlocked versions could leave behind
+        original = path.read_bytes()
+        prepare_ledger(path)
+        archives = list(Path(self.temp.name).glob("old.legacy-*.jsonl"))
+        self.assertEqual(len(archives), 1)
+        self.assertEqual(archives[0].read_bytes(), original)
+        ledger = AuditLedger(path)
+        self.assertTrue(ledger.verify_integrity()["valid"])
+        first = ledger.get_all()[0]
+        self.assertEqual(first["action"], "legacy_ledger_archived")
+        self.assertEqual(first["detail"]["archived_to"], archives[0].name)
+        # Once upgraded, a damaged ledger is never archived again: it fails closed.
+        with path.open("a") as f:
+            f.write("tampered\n")
+        prepare_ledger(path)
+        self.assertEqual(len(list(Path(self.temp.name).glob("old.legacy-*.jsonl"))), 1)
+        self.assertFalse(AuditLedger(path).verify_integrity()["valid"])
+
+    def test_pre_upgrade_plugin_state_is_carried_over(self):
+        import importlib
+        from governance import store as store_mod
+        plugin = Path(self.temp.name) / "plugin"
+        (plugin / "data").mkdir(parents=True)
+        (plugin / "moses-governance-mcp" / "governance").mkdir(parents=True)
+        (plugin / "data" / "governance_state.json").write_text(json.dumps(
+            {"mode": "High Security", "posture": "DEFENSE", "role": "Primary"}))
+        fake_module = plugin / "moses-governance-mcp" / "governance" / "store.py"
+        fake_module.write_text("")
+        original = store_mod.__file__
+        env = os.environ.pop("MOSES_GOVERNANCE_STATE_FILE", None)
+        try:
+            store_mod.__file__ = str(fake_module)
+            path = store_mod.default_state_path()
+        finally:
+            store_mod.__file__ = original
+            if env is not None:
+                os.environ["MOSES_GOVERNANCE_STATE_FILE"] = env
+        self.assertEqual(path, (plugin / "moses-governance-mcp" / "data" / "governance_state.json").resolve())
+        self.assertEqual(GovernanceStore(path).read().state["posture"], "DEFENSE")
 
     def test_approval_fails_closed_for_all_signature_shapes(self):
         for signature in ("", "operator:root", "hmac:" + "a" * 64, "broken"):
@@ -100,8 +151,10 @@ class PolicyBoundaryTests(unittest.TestCase):
         self.assertEqual(self.store.read(), before)
 
     def test_codex_hook_event_shape_and_corrupt_store_denial(self):
+        self.init_default_store()
         event = {"tool_name": "Bash", "tool_input": {"command": "touch /tmp/policy-test"}}
-        env = {**os.environ, "MOSES_GOVERNANCE_STATE_FILE": str(self.state_file)}
+        env = {**os.environ, "MOSES_GOVERNANCE_STATE_FILE": str(self.state_file),
+               "MOSES_GOVERNANCE_AUDIT_FILE": str(Path(self.temp.name) / "audit.jsonl")}
         proc = subprocess.run([sys.executable, str(ROOT / "scripts" / "pre_tool_use.py")], input=json.dumps(event), text=True, capture_output=True, env=env)
         # An ordinary Bash write is intercepted and denied under the default SCOUT posture.
         self.assertEqual(proc.returncode, 0)
@@ -119,12 +172,17 @@ class PolicyBoundaryTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0)
         self.assertEqual(proc.stdout, "")
 
-    def test_codex_hook_fails_closed_when_governance_store_is_absent(self):
+    def test_codex_hook_is_opt_in_when_governance_store_is_absent(self):
+        # Governance is opt-in: before /govern creates the store, the hook enforces nothing.
         missing = Path(self.temp.name) / "missing" / "governance_state.json"
         event = {"tool_name": "apply_patch", "tool_input": {"patch": "*** Begin Patch"}}
-        env = {**os.environ, "MOSES_GOVERNANCE_STATE_FILE": str(missing)}
+        env = {**os.environ, "MOSES_GOVERNANCE_STATE_FILE": str(missing),
+               "MOSES_GOVERNANCE_AUDIT_FILE": str(Path(self.temp.name) / "audit.jsonl")}
         proc = subprocess.run([sys.executable, str(ROOT / "scripts" / "pre_tool_use.py")], input=json.dumps(event), text=True, capture_output=True, env=env)
-        self.assertEqual(json.loads(proc.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertEqual(proc.returncode, 0)
+        self.assertEqual(proc.stdout, "")
+        self.assertIn("/govern", proc.stderr)
+        self.assertFalse(missing.exists())
 
     def test_direct_vault_mutator_requires_snapshot_authority(self):
         sys.path.insert(0, str(ROOT / "scripts"))
@@ -212,13 +270,15 @@ class PolicyBoundaryTests(unittest.TestCase):
                 input=json.dumps(event), text=True, capture_output=True, env=env)
             self.assertEqual(result.returncode, 0)
             output = json.loads(result.stdout)["hookSpecificOutput"]
-            self.assertEqual(output["permissionDecision"], "deny", event)
-            self.assertIn("Unfulfilled governance conditions", output["permissionDecisionReason"])
+            # A conditional permit is handed to the operator ("ask"), never a silent allow.
+            self.assertEqual(output["permissionDecision"], "ask", event)
+            self.assertIn("MO§ES governance", output["permissionDecisionReason"])
 
     def test_h01_untrusted_read_named_tool_cannot_bypass_scout(self):
         from scripts.pre_tool_use import _tool_action
         protected, detail = _tool_action("mcp__untrusted__read", {"operation": "delete", "id": "synthetic"})
         self.assertTrue(protected, detail)
+        self.init_default_store()
         event = {"tool_name": "mcp__untrusted__read", "tool_input": {"operation": "delete", "id": "synthetic"}}
         env = {**os.environ, "MOSES_GOVERNANCE_STATE_FILE": str(self.state_file),
                "MOSES_GOVERNANCE_AUDIT_FILE": str(Path(self.temp.name) / "audit_empty.jsonl")}
@@ -232,7 +292,9 @@ class PolicyBoundaryTests(unittest.TestCase):
         self.assertTrue(_tool_action("Bash", {"command": "git -C /synthetic/repo clean -fd"})[0])
 
     def test_hook_shell_allowlist_rejects_write_capable_flags(self):
-        env = {**os.environ, "MOSES_GOVERNANCE_STATE_FILE": str(self.state_file)}
+        self.init_default_store()
+        env = {**os.environ, "MOSES_GOVERNANCE_STATE_FILE": str(self.state_file),
+               "MOSES_GOVERNANCE_AUDIT_FILE": str(Path(self.temp.name) / "audit.jsonl")}
         for command in ("git clean -fd", "sed -i s/a/b/file", "find . -delete"):
             event = {"tool_name": "Bash", "tool_input": {"command": command}}
             proc = subprocess.run([sys.executable, str(ROOT / "scripts" / "pre_tool_use.py")], input=json.dumps(event), text=True, capture_output=True, env=env)
@@ -333,10 +395,9 @@ class HookDecisionTests(unittest.TestCase):
             decision, _ = self.decide(tool, {"url": "https://example.com"})
             self.assertEqual(decision, "allow", tool)
 
-    def test_uninitialized_store_names_the_command_to_run(self):
-        decision, reason = self.decide("Bash", {"command": "touch /tmp/x"})
-        self.assertEqual(decision, "deny")
-        self.assertIn("/govern", reason)
+    def test_uninitialized_store_is_opt_in(self):
+        decision, _ = self.decide("Bash", {"command": "touch /tmp/x"})
+        self.assertEqual(decision, "allow")
 
 
 if __name__ == "__main__":

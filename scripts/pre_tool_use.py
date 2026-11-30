@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT / "moses-governance-mcp"))
 
 from governance.engine import GovernanceState, check_action_permitted  # noqa: E402
 from governance.store import GovernanceStore, GovernanceStoreError  # noqa: E402
-from governance.audit import AuditLedger, default_ledger_path  # noqa: E402
+from governance.audit import AuditLedger, default_ledger_path, prepare_ledger  # noqa: E402
 
 
 _GIT_BRANCH_LIST_FLAGS = {"--list", "-l", "-a", "--all", "-r", "--remotes", "-v", "-vv",
@@ -50,6 +50,40 @@ def _sed_is_read_only(args: list[str]) -> bool:
     return True
 
 
+_ASK_LOOSEN = "__ask_operator_loosen__"
+_PROTECTED = ("data", "hooks", "scripts", "moses-governance-mcp", ".claude-plugin",
+              "plugin.json", "settings.json", "marketplace.json")
+_FILE_TOOLS = {"write", "edit", "multiedit", "notebookedit", "apply_patch", "create", "delete", "move", "rename"}
+
+
+def _own_script(words: list[str], name: str, subcommands: set[str]) -> bool:
+    """True only for this plugin's own script, never a same-named file elsewhere."""
+    if len(words) < 3 or words[0] not in {"python", "python3"} or words[2] not in subcommands:
+        return False
+    try:
+        target = Path(os.path.expandvars(words[1])).expanduser().resolve()
+    except (OSError, RuntimeError):
+        return False
+    return target == (ROOT / "scripts" / name).resolve()
+
+
+def _protected_path(tool_input: dict) -> str:
+    """Return the plugin-owned path a file tool would touch, or ''."""
+    for key in ("file_path", "path", "notebook_path", "target", "destination"):
+        value = tool_input.get(key)
+        if not isinstance(value, str) or not value:
+            continue
+        try:
+            target = Path(os.path.expandvars(value)).expanduser().resolve()
+        except (OSError, RuntimeError):
+            return value
+        for rel in _PROTECTED:
+            base = (ROOT / rel).resolve()
+            if target == base or base in target.parents:
+                return value
+    return ""
+
+
 def _tool_action(tool_name: str, tool_input: dict) -> tuple[bool, str]:
     name = tool_name.lower()
     read_only = {"read", "search", "glob", "grep", "list", "web_search", "web_fetch",
@@ -66,6 +100,13 @@ def _tool_action(tool_name: str, tool_input: dict) -> tuple[bool, str]:
         return False, ""
     if name == "bash":
         command = str(tool_input.get("command", ""))
+        # The plugin's own commands are written as "${CLAUDE_PLUGIN_ROOT}/scripts/...",
+        # often across continuation lines. Resolve exactly that variable (nothing
+        # else) before looking for shell metacharacters.
+        root = str(ROOT)
+        command = (command.replace("${CLAUDE_PLUGIN_ROOT}", root)
+                          .replace("$CLAUDE_PLUGIN_ROOT", root)
+                          .replace("\\\n", " "))
         if re.search(r"[;|&<>`$\n]", command):
             return True, f"write/update governance state via shell action: {command}"
         try:
@@ -94,11 +135,13 @@ def _tool_action(tool_name: str, tool_input: dict) -> tuple[bool, str]:
             return False, ""
         if words and words[0] == "find" and not any(arg in {"-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"} for arg in words[1:]):
             return False, ""
-        if len(words) >= 3 and words[0] in {"python", "python3"} and words[1].endswith("governance_store.py") and words[2] in {"status", "verify"}:
+        if _own_script(words, "governance_store.py", {"status", "verify"}):
             return False, ""
-        if len(words) >= 3 and words[0] in {"python", "python3"} and words[1].endswith("governance.py") and words[2] == "set_state":
+        if _own_script(words, "governance.py", {"set_state"}):
+            if "--operator-confirmed" in words:
+                return True, _ASK_LOOSEN
             return False, ""
-        if len(words) >= 3 and words[0] in {"python", "python3"} and words[1].endswith("audit.py") and words[2] in {"verify", "recent"}:
+        if _own_script(words, "audit.py", {"verify", "recent"}):
             return False, ""
         return True, f"write/update governance state via shell action: {command}"
     writes = {"bash", "apply_patch", "edit", "write", "create", "delete", "move", "rename"}
@@ -107,8 +150,13 @@ def _tool_action(tool_name: str, tool_input: dict) -> tuple[bool, str]:
     return True, f"write/update governance state via {json.dumps({'tool_name': tool_name, 'tool_input': tool_input}, ensure_ascii=False)}"
 
 
-class _NotInitialized(Exception):
-    pass
+def _decide(decision: str, reason: str) -> int:
+    print(json.dumps({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": decision,
+        "permissionDecisionReason": reason,
+    }}))
+    return 0
 
 
 def main() -> int:
@@ -116,67 +164,62 @@ def main() -> int:
     try:
         event = json.loads(raw) if raw.strip() else {}
     except json.JSONDecodeError:
-        print(json.dumps({"hookSpecificOutput": {
-            "hookEventName": "PreToolUse", "permissionDecision": "deny",
-            "permissionDecisionReason": "Malformed hook event; protected action could not be classified.",
-        }}))
-        return 0
-    tool_name = event.get("tool_name") or event.get("toolName") or os.environ.get("CLAUDE_TOOL_NAME", "")
-    tool_input = event.get("tool_input") or event.get("toolInput") or {}
-    if not tool_name and os.environ.get("CLAUDE_TOOL_INPUT"):
-        tool_name, tool_input = "Bash", {"command": os.environ["CLAUDE_TOOL_INPUT"]}
+        return _decide("deny", "Malformed hook event; protected action could not be classified.")
+    if not isinstance(event, dict):
+        return _decide("deny", "Malformed hook event; protected action could not be classified.")
+    if event:
+        tool_name = event.get("tool_name") or event.get("toolName") or ""
+        tool_input = event.get("tool_input", event.get("toolInput", {}))
+        if not tool_name:
+            return _decide("deny", "Hook event has no tool name; action could not be classified.")
+    else:
+        # Legacy hosts pass the Bash command in the environment instead of stdin.
+        tool_name = os.environ.get("CLAUDE_TOOL_NAME", "")
+        tool_input = {}
+        if os.environ.get("CLAUDE_TOOL_INPUT"):
+            tool_name, tool_input = tool_name or "Bash", {"command": os.environ["CLAUDE_TOOL_INPUT"]}
+        if not tool_name:
+            return 0
     if not isinstance(tool_input, dict):
-        tool_input = {"value": tool_input}
+        return _decide("deny", "Hook event tool_input is not an object; action could not be classified.")
+    name = str(tool_name).lower()
+    if name == "bash" and not (isinstance(tool_input.get("command"), str) and tool_input["command"].strip()):
+        return _decide("deny", "Bash event carried no command.")
+    if name in _FILE_TOOLS or name.rsplit("__", 1)[-1] in _FILE_TOOLS:
+        protected = _protected_path(tool_input)
+        if protected:
+            return _decide("deny", f"{tool_name} on MO§ES governance's own files is not allowed: {protected}")
+
     is_write, action = _tool_action(str(tool_name), tool_input)
     if not is_write:
         return 0
+    if action == _ASK_LOOSEN:
+        return _decide("ask", "MO§ES governance: this loosens the mode, posture or role. "
+                              "Approve only if you (the operator) asked for it.")
 
-    reason = ""
-    ask_reason = ""
     try:
         store = GovernanceStore()
         if not store.db_path.exists() and not store.state_path.exists():
-            raise _NotInitialized()
+            # Governance is opt-in: until /govern is run, nothing is enforced.
+            print("MO§ES governance is not active yet. Run /govern <mode> to turn it on.", file=sys.stderr)
+            return 0
         snapshot = store.read()
-        audit = AuditLedger(default_ledger_path()).verify_integrity()
+        ledger_path = default_ledger_path()
+        prepare_ledger(ledger_path)
+        audit = AuditLedger(ledger_path).verify_integrity()
         if not audit.get("valid"):
             raise GovernanceStoreError(f"Audit ledger verification failed: {audit.get('reason', 'unknown error')}")
-        state = GovernanceState(**snapshot.state)
-        decision = check_action_permitted(action, state)
-        if not decision.get("permitted", False):
-            reason = decision.get("reason") or "Action blocked by governance policy."
-        elif decision.get("conditions"):
-            # Permitted only with conditions (e.g. "explicit operator
-            # confirmation before destructive actions"): hand the call to the
-            # operator instead of letting it through.
-            ask_reason = "MO§ES governance: " + "; ".join(decision["conditions"])
-    except _NotInitialized:
-        reason = ("MO§ES governance is installed but not initialized, so protected writes are blocked. "
-                  "Run /govern <mode> (for example /govern high-security) to start.")
+        decision = check_action_permitted(action, GovernanceState(**snapshot.state))
     except Exception as exc:
-        reason = f"Governance state could not be verified; protected write blocked ({type(exc).__name__})."
+        return _decide("deny", f"Governance state could not be verified; protected write blocked ({type(exc).__name__}).")
 
-    if not reason and ask_reason:
-        if event:
-            print(json.dumps({"hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "ask",
-                "permissionDecisionReason": ask_reason,
-            }}))
-            return 0
-        # No structured event to answer with "ask": fail closed.
-        reason = ask_reason
-    if not reason:
-        return 0
-    if event:
-        print(json.dumps({"hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": reason,
-        }}))
-        return 0
-    print(f"MO§ES governance blocked the write: {reason}", file=sys.stderr)
-    return 2
+    if not decision.get("permitted", False):
+        return _decide("deny", decision.get("reason") or "Action blocked by governance policy.")
+    if decision.get("conditions"):
+        # Permitted only with conditions (e.g. "explicit operator confirmation
+        # before destructive actions"): the operator decides, never a silent allow.
+        return _decide("ask", "MO§ES governance: " + "; ".join(str(c) for c in decision["conditions"]))
+    return 0
 
 
 if __name__ == "__main__":
