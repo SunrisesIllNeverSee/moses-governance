@@ -340,6 +340,8 @@ _CONCEPT_SIGNALS: dict[str, list[str]] = {
         "delete", "remove", "drop", "destroy", "wipe", "purge", "rm -", "rm ",
         "truncate", "erase", "overwrite", "nuke", "teardown", "shutdown",
         "reset", "clear all", "force", "uninstall", "revoke", "terminate",
+        "rmdir", "dd if=", "mkfs", "reset --hard", "branch -d", "shred",
+        "chmod -r", "chown -r",
     ],
     "approval": [
         "approve", "sign", "authorize", "accept", "confirm", "ratify",

@@ -43,6 +43,13 @@ class PreExecuteHook(unittest.TestCase):
         for posture in ("DEFENSE", "OFFENSE"):
             self.assertEqual(self.bash("High Security", posture, "rm -rf /"), "ask")
 
+    def test_high_security_asks_for_other_destructive_commands(self):
+        for posture in ("DEFENSE", "OFFENSE"):
+            for cmd in ("rmdir build", "dd if=/dev/zero of=/dev/disk2", "mkfs.ext4 /dev/sdb1",
+                        "git reset --hard HEAD~3", "git branch -D main", "shred -u notes.txt",
+                        "chmod -R 777 /"):
+                self.assertEqual(self.bash("High Security", posture, cmd), "ask", (posture, cmd))
+
     def test_prohibited_and_scout_block(self):
         self.assertEqual(self.bash("High Security", "DEFENSE", "git push origin main"), "deny")
         self.assertEqual(self.bash("High Security", "SCOUT", "rm -rf build"), "deny")
