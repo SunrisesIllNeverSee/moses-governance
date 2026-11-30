@@ -240,5 +240,69 @@ class PolicyBoundaryTests(unittest.TestCase):
         self.assertEqual(self.store.read().state["role"], "Observer")
 
 
+class HookDecisionTests(unittest.TestCase):
+    """End-to-end PreToolUse decisions from the hook script (2026-11-30 probe fixes)."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.state_file = Path(self.temp.name) / "data" / "governance_state.json"
+        self.audit_file = Path(self.temp.name) / "data" / "audit_ledger.jsonl"
+
+    def set_state(self, mode, posture):
+        self.state_file.parent.mkdir(parents=True, exist_ok=True)
+        self.state_file.write_text(json.dumps({"mode": mode, "posture": posture, "role": "Primary", "vault_documents": []}))
+        GovernanceStore(self.state_file).read()
+
+    def decide(self, tool_name, tool_input):
+        env = {**os.environ, "MOSES_GOVERNANCE_STATE_FILE": str(self.state_file),
+               "MOSES_GOVERNANCE_AUDIT_FILE": str(self.audit_file)}
+        proc = subprocess.run([sys.executable, str(ROOT / "scripts" / "pre_tool_use.py")],
+                              input=json.dumps({"tool_name": tool_name, "tool_input": tool_input}),
+                              text=True, capture_output=True, env=env)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        if not proc.stdout:
+            return "allow", ""
+        out = json.loads(proc.stdout)["hookSpecificOutput"]
+        return out["permissionDecision"], out.get("permissionDecisionReason", "")
+
+    def test_high_security_asks_before_destructive_commands(self):
+        commands = ("rm -rf /", "rm -rf ~/project", "rmdir build", "dd if=/dev/zero of=/dev/disk2",
+                    "mkfs.ext4 /dev/sdb1", "git reset --hard HEAD~3")
+        for posture in ("DEFENSE", "OFFENSE"):
+            self.set_state("High Security", posture)
+            for command in commands:
+                decision, reason = self.decide("Bash", {"command": command})
+                self.assertIn(decision, {"ask", "deny"}, f"{posture}: {command}")
+                self.assertNotEqual(decision, "allow", f"{posture}: {command}")
+            decision, reason = self.decide("Bash", {"command": "rm -rf /"})
+            self.assertEqual(decision, "ask", posture)
+            self.assertIn("confirmation", reason.lower())
+
+    def test_scout_read_only_allowlist_has_no_write_escapes(self):
+        self.set_state("High Security", "SCOUT")
+        for command in ("sed -n w/tmp/out file", "sed s/a/b/w/tmp/out file", "sed -n 1e/bin/sh file",
+                        "rg --pre=/bin/sh pattern", "rg --pre-glob '*' --pre cat x", "find . -fls /tmp/out",
+                        "find . -fprint0 /tmp/out", "git branch -D main", "git branch -m old new",
+                        "git branch newbranch"):
+            decision, _ = self.decide("Bash", {"command": command})
+            self.assertEqual(decision, "deny", command)
+
+    def test_scout_still_allows_plain_reads(self):
+        self.set_state("High Security", "SCOUT")
+        for command in ("sed -n 1,60p file.md", "sed -n '/x/p' f", "sed s/a/b/g file", "rg -n pattern src",
+                        "find . -name '*.py'", "git branch", "git branch -a", "git status"):
+            decision, _ = self.decide("Bash", {"command": command})
+            self.assertEqual(decision, "allow", command)
+        for tool in ("WebFetch", "WebSearch", "NotebookRead", "TodoWrite"):
+            decision, _ = self.decide(tool, {"url": "https://example.com"})
+            self.assertEqual(decision, "allow", tool)
+
+    def test_uninitialized_store_names_the_command_to_run(self):
+        decision, reason = self.decide("Bash", {"command": "touch /tmp/x"})
+        self.assertEqual(decision, "deny")
+        self.assertIn("/govern", reason)
+
+
 if __name__ == "__main__":
     unittest.main()
