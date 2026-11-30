@@ -12,9 +12,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "moses-governance-mcp"))
 
-from governance.engine import GovernanceState, check_action_permitted  # noqa: E402
-from governance.store import GovernanceStore, GovernanceStoreError  # noqa: E402
-from governance.audit import AuditLedger, default_ledger_path, prepare_ledger  # noqa: E402
+try:
+    from governance.engine import GovernanceState, check_action_permitted  # noqa: E402
+    from governance.store import GovernanceStore, GovernanceStoreError  # noqa: E402
+    from governance.audit import AuditLedger, default_ledger_path, prepare_ledger  # noqa: E402
+except Exception as _import_error:  # pragma: no cover - exercised only on broken installs
+    # Never crash open: tell the shell wrapper to block (it allows only when
+    # governance was never configured).
+    print(f"MO§ES governance could not load ({type(_import_error).__name__}: {_import_error})", file=sys.stderr)
+    raise SystemExit(3)
 
 
 _GIT_BRANCH_LIST_FLAGS = {"--list", "-l", "-a", "--all", "-r", "--remotes", "-v", "-vv",
@@ -51,6 +57,21 @@ def _sed_is_read_only(args: list[str]) -> bool:
 
 
 _ASK_LOOSEN = "__ask_operator_loosen__"
+_ASK_ARCHIVE = "__ask_operator_archive__"
+# This plugin's own MCP server, as Claude Code and other hosts name it.
+_OWN_MCP_PREFIXES = ("mcp__plugin_moses-governance_moses-governance__", "mcp__moses-governance__",
+                     "mcp__moses_governance__")
+# Claude Code tools that read, plan, or delegate without changing anything themselves
+# (a subagent's own tool calls are checked by this hook too).
+_HOST_READ_ONLY = {"skill", "toolsearch", "agent", "task", "askuserquestion", "taskoutput", "taskget",
+                   "tasklist", "bashoutput", "exitplanmode", "enterplanmode", "listmcpresourcestool",
+                   "readmcpresourcetool", "ls", "multiread"}
+_GIT_WRITE_FLAGS = ("-c", "--exec-path", "--config-env", "--output", "--ext-diff", "--textconv")
+_RG_EXEC_FLAGS = ("--pre", "--hostname-bin", "--search-zip", "-z")
+
+
+def _flag_used(words: list[str], flags: tuple[str, ...]) -> bool:
+    return any(w == f or w.startswith(f + "=") or (f.startswith("--") and w.startswith(f)) for w in words for f in flags)
 _PROTECTED = ("data", "hooks", "scripts", "moses-governance-mcp", ".claude-plugin",
               "plugin.json", "settings.json", "marketplace.json")
 _FILE_TOOLS = {"write", "edit", "multiedit", "notebookedit", "apply_patch", "create", "delete", "move", "rename"}
@@ -92,9 +113,10 @@ def _tool_action(tool_name: str, tool_input: dict) -> tuple[bool, str]:
                  "vault_list", "audit_verify", "audit_recent", "audit_hash_session",
                  "meta_list_proposals", "meta_constitution_status"}
     leaf = name.rsplit("__", 1)[-1]
-    if name in read_only or (name.startswith("mcp__moses_governance__") and leaf in read_only):
+    own_server = name.startswith(_OWN_MCP_PREFIXES)
+    if name in read_only or name in _HOST_READ_ONLY or (own_server and leaf in read_only):
         return False, ""
-    if name.startswith("mcp__") and leaf in {"govern_set_mode", "govern_set_posture", "govern_set_role"}:
+    if own_server and leaf in {"govern_set_mode", "govern_set_posture", "govern_set_role"}:
         # Governance configuration is the control-plane recovery path. Its
         # handler still requires a fresh generation/hash and verified store.
         return False, ""
@@ -117,7 +139,7 @@ def _tool_action(tool_name: str, tool_input: dict) -> tuple[bool, str]:
         if words and words[0] in safe_commands:
             return False, ""
         # rg --pre / --pre-glob run an arbitrary program on every file.
-        if words and words[0] == "rg" and not any(arg.startswith("--pre") for arg in words[1:]):
+        if words and words[0] == "rg" and not _flag_used(words[1:], _RG_EXEC_FLAGS):
             return False, ""
         # Accept only harmless git -C <path> prefixes before known read commands.
         # Do not widen the allowlist for arbitrary git global options.
@@ -125,7 +147,7 @@ def _tool_action(tool_name: str, tool_input: dict) -> tuple[bool, str]:
         while len(git_words) >= 3 and git_words[:2] == ["git", "-C"]:
             git_words = ["git", *git_words[3:]]
         if len(git_words) >= 2 and git_words[0] == "git" and git_words[1] in {"status", "diff", "log", "show", "rev-parse"}:
-            if not any(arg in {"-c", "--exec-path", "--config-env", "--output"} for arg in words[1:]):
+            if not _flag_used(words[1:], _GIT_WRITE_FLAGS):
                 return False, ""
         # git branch is read-only only when listing (no -D/-m/-c/new name).
         if len(words) >= 2 and words[0] == "git" and words[1] == "branch":
@@ -138,10 +160,16 @@ def _tool_action(tool_name: str, tool_input: dict) -> tuple[bool, str]:
         if _own_script(words, "governance_store.py", {"status", "verify"}):
             return False, ""
         if _own_script(words, "governance.py", {"set_state"}):
-            if "--operator-confirmed" in words:
+            # Any spelling that could reach --operator-confirmed asks the human.
+            if any(w.startswith("--op") for w in words):
                 return True, _ASK_LOOSEN
             return False, ""
+        if _own_script(words, "audit.py", {"archive"}):
+            return True, _ASK_ARCHIVE
         if _own_script(words, "audit.py", {"verify", "recent"}):
+            return False, ""
+        if _own_script(words, "governance.py", {"vault_list", "list_modes", "translate_mode"}) or \
+                _own_script(words, "vault.py", {"list"}):
             return False, ""
         return True, f"write/update governance state via shell action: {command}"
     writes = {"bash", "apply_patch", "edit", "write", "create", "delete", "move", "rename"}
@@ -179,7 +207,7 @@ def main() -> int:
         if os.environ.get("CLAUDE_TOOL_INPUT"):
             tool_name, tool_input = tool_name or "Bash", {"command": os.environ["CLAUDE_TOOL_INPUT"]}
         if not tool_name:
-            return 0
+            return _decide("deny", "Empty hook event; action could not be classified.")
     if not isinstance(tool_input, dict):
         return _decide("deny", "Hook event tool_input is not an object; action could not be classified.")
     name = str(tool_name).lower()
@@ -193,6 +221,9 @@ def main() -> int:
     is_write, action = _tool_action(str(tool_name), tool_input)
     if not is_write:
         return 0
+    if action == _ASK_ARCHIVE:
+        return _decide("ask", "MO§ES governance: this archives the audit ledger and starts a new chain. "
+                              "Approve only if you (the operator) asked for it.")
     if action == _ASK_LOOSEN:
         return _decide("ask", "MO§ES governance: this loosens the mode, posture or role. "
                               "Approve only if you (the operator) asked for it.")
@@ -211,7 +242,9 @@ def main() -> int:
             raise GovernanceStoreError(f"Audit ledger verification failed: {audit.get('reason', 'unknown error')}")
         decision = check_action_permitted(action, GovernanceState(**snapshot.state))
     except Exception as exc:
-        return _decide("deny", f"Governance state could not be verified; protected write blocked ({type(exc).__name__}).")
+        return _decide("deny", f"Governance state could not be verified; protected write blocked "
+                               f"({type(exc).__name__}: {exc}). If the audit ledger is damaged, the operator can run "
+                               f"/audit archive to move it aside and start a new chain.")
 
     if not decision.get("permitted", False):
         return _decide("deny", decision.get("reason") or "Action blocked by governance policy.")

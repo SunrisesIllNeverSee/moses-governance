@@ -4,7 +4,7 @@ All notable changes to the MO§ES™ Governance plugin will be documented in thi
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioned per [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased] - 2026-11-30
+## [1.2.0] - 2026-11-30
 
 ### Changed
 - Governance hardening (PR #2) merged onto the live hook work (#3, #5, #6): one transactional, hash-chained state store shared by the hook, CLI and MCP server; one all-tool PreToolUse hook (`scripts/pre_tool_use.py`) replaces the Bash-only `scripts/hook_gate.py`.
@@ -16,11 +16,24 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versio
 - Write/Edit and other file tools cannot modify the plugin's own files (data, hooks, scripts, MCP server, manifests).
 - One-time upgrade: state from `<plugin>/data/governance_state.json` is carried into the store; a pre-upgrade audit ledger that fails strict verification is archived (`*.legacy-<UTC>.jsonl`, SHA-256 recorded in the new chain's first entry), never deleted.
 
+- Operator recovery for a damaged audit ledger: `audit.py archive --operator-confirmed` (always an approval prompt) moves it aside and starts a new chain.
+- Once governance is configured, the hook fails closed if python3 is missing or the check crashes.
+
+### Changed (interfaces)
+- `set_state`, `vault_load` and `vault_unload` require `--expected-generation` and `--expected-hash` (from `governance_store.py status`).
+- Governance CLIs no longer accept abbreviated flags.
+- `meta_generate_sig` is removed; constitution amendments and signing need a trusted operator identity provider, which is not configured.
+- The audit ledger and state live in `moses-governance-mcp/data/`.
+
 ### Fixed
 - Read-only allowlist escapes: `rg --pre`, sed `w`/`e`, `find -fls`/`-fprint0`, `git branch -D`/`-m`/new branch.
 - Script exemptions accept only this plugin's own scripts, not same-named files elsewhere.
 - Claude Code tool names WebFetch/WebSearch/NotebookRead/TodoWrite recognised as read-only.
-- Malformed events (no tool name, non-object input, empty Bash command) are denied.
+- Malformed or empty events (no tool name, non-object input, empty Bash command) are denied.
+- `git --output=`, `--ext-diff`, `--textconv` and `rg --hostname-bin`/`--search-zip` are no longer treated as read-only.
+- Governance MCP exemptions match this plugin's own server only; Claude Code's read-only tools (Skill, ToolSearch, Agent, AskUserQuestion, ...) pass.
+- `meta_reject_proposal` refuses unknown or non-pending proposals.
+- `audit.py recent` accepts `-n`/`--count` again; post-execute logging works on a fresh install.
 
 ## [1.1.0] - 2026-03-11
 

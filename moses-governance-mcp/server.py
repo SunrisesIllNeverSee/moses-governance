@@ -683,8 +683,10 @@ def meta_reject_proposal(
     if expected_generation is None or expected_hash is None:
         return {"success": False, "message": "Protected write requires expected_generation and expected_hash from govern_get_status."}
     proposal = get_proposal(proposal_id)
-    if not proposal:
+    if not proposal or "error" in proposal:
         return {"success": False, "message": f"Proposal '{proposal_id}' was not found."}
+    if proposal.get("status") != "pending":
+        return {"success": False, "message": f"Proposal '{proposal_id}' is {proposal.get('status')}, not pending."}
     proposal["status"] = "rejected"
     proposal["rejection_reason"] = reason
     try:

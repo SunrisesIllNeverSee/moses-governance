@@ -520,7 +520,7 @@ if __name__ == "__main__":
     import argparse
     import json as _json
 
-    parser = argparse.ArgumentParser(description="MO§ES™ Governance CLI")
+    parser = argparse.ArgumentParser(description="MO§ES™ Governance CLI", allow_abbrev=False)
     subparsers = parser.add_subparsers(dest="command")
 
     # translate_mode subcommand

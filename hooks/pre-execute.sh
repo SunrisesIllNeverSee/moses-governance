@@ -1,5 +1,28 @@
 #!/bin/sh
-# Shared pre-tool policy adapter. It consumes Codex hook JSON from stdin and
-# retains the legacy Claude environment input path when invoked by that host.
+# MO§ES™ PreToolUse adapter: runs scripts/pre_tool_use.py on the hook event
+# (stdin JSON, or the legacy CLAUDE_TOOL_INPUT environment variable).
+#
+# Once governance is configured, anything that stops the policy check from
+# running (no python3, a crash) blocks the tool call instead of allowing it.
 PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)}"
-exec python3 "${PLUGIN_ROOT}/scripts/pre_tool_use.py"
+STATE="${MOSES_GOVERNANCE_STATE_FILE:-${PLUGIN_ROOT}/moses-governance-mcp/data/governance_state.json}"
+configured() { [ -e "$STATE" ] || [ -e "${STATE}.sqlite3" ] || [ -e "${PLUGIN_ROOT}/data/governance_state.json" ]; }
+
+if ! command -v python3 >/dev/null 2>&1; then
+    if configured; then
+        echo "MO§ES™ BLOCKED: python3 not found, so governance cannot be checked." >&2
+        exit 2
+    fi
+    exit 0
+fi
+
+python3 "${PLUGIN_ROOT}/scripts/pre_tool_use.py"
+STATUS=$?
+if [ "$STATUS" -eq 0 ] || [ "$STATUS" -eq 2 ]; then
+    exit "$STATUS"
+fi
+if configured; then
+    echo "MO§ES™ BLOCKED: the governance check failed (exit $STATUS)." >&2
+    exit 2
+fi
+exit 0

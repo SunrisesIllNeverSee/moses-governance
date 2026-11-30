@@ -11,7 +11,7 @@ from governance.store import GovernanceStore, default_state_path
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Shared governance state status and recovery")
+    parser = argparse.ArgumentParser(description="Shared governance state status and recovery", allow_abbrev=False)
     parser.add_argument("command", choices=("status", "verify", "export", "backup"))
     parser.add_argument("--state", default=None, help="Canonical governance state path")
     parser.add_argument("--output", help="SQLite backup destination (backup only)")

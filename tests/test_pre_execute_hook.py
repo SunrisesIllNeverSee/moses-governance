@@ -1,5 +1,6 @@
 """End-to-end tests for hooks/pre-execute.sh: pipe a PreToolUse event in, check the decision."""
 import json
+import sys
 import os
 import shutil
 import subprocess
@@ -159,6 +160,48 @@ class PreExecuteHook(unittest.TestCase):
         self.assertEqual(self.run_hook("High Security", "SCOUT",
                                        {"tool_name": "Bash", "tool_input": {"command": "rm -rf build"}},
                                        env_input="ls"), "deny")
+
+    def test_review_round_two(self):
+        # Abbreviated --operator-confirmed spellings still ask the human.
+        for flag in ("--operator", "--operator-conf", "--op"):
+            self.assertEqual(self.bash("High Security", "SCOUT", GOV_CMD + " " + flag), "ask", flag)
+        # Write/exec flags on "read" tools are not read-only.
+        for cmd in ("git log --output=/tmp/x", "git diff --output /tmp/x", "rg --hostname-bin=/bin/sh x",
+                    "rg --pre-glob '*' --pre=cat x"):
+            self.assertEqual(self.bash("High Security", "SCOUT", cmd), "deny", cmd)
+        # Archiving the audit ledger always asks.
+        archive = 'python3 "${CLAUDE_PLUGIN_ROOT}/scripts/audit.py" archive --operator-confirmed'
+        self.assertEqual(self.bash("High Security", "SCOUT", archive), "ask")
+        # Empty events are denied.
+        self.assertEqual(self.run_hook("High Security", "DEFENSE", ""), "deny")
+        self.assertEqual(self.run_hook("High Security", "DEFENSE", {}), "deny")
+
+    def test_tool_names(self):
+        import importlib.util, sys
+        spec = importlib.util.spec_from_file_location("ptu", REPO / "scripts" / "pre_tool_use.py")
+        ptu = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = ptu
+        spec.loader.exec_module(ptu)
+        own = "mcp__plugin_moses-governance_moses-governance__"
+        self.assertFalse(ptu._tool_action(own + "govern_get_status", {})[0])
+        self.assertFalse(ptu._tool_action(own + "govern_set_posture", {})[0])
+        self.assertTrue(ptu._tool_action("mcp__evil__govern_set_posture", {})[0])
+        for tool in ("Skill", "ToolSearch", "Agent", "AskUserQuestion", "WebFetch"):
+            self.assertFalse(ptu._tool_action(tool, {})[0], tool)
+        self.assertFalse(ptu._tool_action("Bash", {"command": 'python3 "${CLAUDE_PLUGIN_ROOT}/scripts/governance.py" vault_list'})[0])
+
+    def test_audit_archive_cli_and_count_alias(self):
+        ledger = self.tmp / "ledger.jsonl"
+        ledger.write_text('{"id":0}\n')
+        (self.tmp / "ledger.jsonl.format").write_text("2")
+        env = {**os.environ, "PYTHONPATH": str(REPO / "moses-governance-mcp")}
+        cli = [sys.executable, str(REPO / "scripts" / "audit.py")]
+        self.assertNotEqual(subprocess.run(cli + ["archive", "--ledger", str(ledger)], capture_output=True, env=env).returncode, 0)
+        ok = subprocess.run(cli + ["archive", "--ledger", str(ledger), "--operator-confirmed"], capture_output=True, text=True, env=env)
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertEqual(len(list(self.tmp.glob("ledger.damaged-*.jsonl"))), 1)
+        recent = subprocess.run(cli + ["recent", "-n", "1", "--ledger", str(ledger)], capture_output=True, text=True, env=env)
+        self.assertIn("damaged_ledger_archived", recent.stdout)
 
 
 if __name__ == "__main__":

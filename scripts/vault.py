@@ -108,7 +108,7 @@ def clear_vault(state_path: str = DEFAULT_STATE, expected_generation: int | None
 if __name__ == "__main__":
     import argparse
 
-    parser = argparse.ArgumentParser(description="MO§ES™ Vault Engine CLI")
+    parser = argparse.ArgumentParser(description="MO§ES™ Vault Engine CLI", allow_abbrev=False)
     subparsers = parser.add_subparsers(dest="command")
 
     # load

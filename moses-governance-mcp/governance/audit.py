@@ -7,6 +7,8 @@ The chain is append-only. Nothing is deleted. Nothing is modified.
 Patent Pending: Serial No. 63/877,177
 """
 
+from __future__ import annotations
+
 import hashlib
 import fcntl
 import json
@@ -288,17 +290,29 @@ def prepare_ledger(path: str | Path) -> None:
     if integrity.get("valid"):
         marker.write_text(LEDGER_FORMAT)
         return
-    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    archive_ledger(path, integrity, label="legacy", action="legacy_ledger_archived")
+
+
+def archive_ledger(path: str | Path, integrity: dict | None = None, *, label: str = "damaged",
+                   action: str = "damaged_ledger_archived") -> Path:
+    """Move a ledger aside (never delete it) and start a new chain whose first
+    entry records the archived file's name, SHA-256 and why it was archived."""
+    path = Path(path)
+    if integrity is None:
+        integrity = AuditLedger(path).verify_integrity() if path.exists() else {"valid": True}
+    digest = hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-    archive = path.with_name(f"{path.stem}.legacy-{stamp}{path.suffix}")
-    os.replace(path, archive)
-    marker.write_text(LEDGER_FORMAT)
+    archive = path.with_name(f"{path.stem}.{label}-{stamp}{path.suffix}")
+    if path.exists():
+        os.replace(path, archive)
+    path.with_name(path.name + ".format").write_text(LEDGER_FORMAT)
     AuditLedger(path).log_action(
         component="audit",
-        action="legacy_ledger_archived",
+        action=action,
         detail={"archived_to": archive.name, "sha256": digest,
                 "reason": integrity.get("reason"), "entries_checked": integrity.get("entries_checked")},
     )
+    return archive
 
 
 def default_ledger_path() -> Path:
@@ -313,7 +327,7 @@ def default_ledger_path() -> Path:
 if __name__ == "__main__":
     import argparse
 
-    parser = argparse.ArgumentParser(description="MO§ES™ Audit CLI")
+    parser = argparse.ArgumentParser(description="MO§ES™ Audit CLI", allow_abbrev=False)
     subparsers = parser.add_subparsers(dest="command")
 
     # log_action subcommand (used by post-execute.sh hook)
@@ -333,12 +347,23 @@ if __name__ == "__main__":
 
     # recent subcommand
     recent_parser = subparsers.add_parser("recent", help="Show recent entries")
-    recent_parser.add_argument("--n", type=int, default=10)
+    recent_parser.add_argument("-n", "--n", "--count", dest="n", type=int, default=10)
     recent_parser.add_argument("--ledger", default=str(default_ledger_path()))
+
+    # archive subcommand: operator recovery for a damaged ledger
+    archive_parser = subparsers.add_parser(
+        "archive", help="Move a damaged ledger aside and start a new chain (operator only)")
+    archive_parser.add_argument("--ledger", default=str(default_ledger_path()))
+    archive_parser.add_argument("--operator-confirmed", action="store_true", required=True,
+                                help="Required. The MO§ES hook asks the human to approve this command.")
 
     args = parser.parse_args()
 
-    if args.command == "log_action":
+    if args.command == "archive":
+        moved = archive_ledger(args.ledger)
+        print(f"✓ Ledger archived to {moved.name}; a new chain was started")
+
+    elif args.command == "log_action":
         import json as _json
         ledger = AuditLedger(args.ledger)
         entry = ledger.log_action(

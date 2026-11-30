@@ -7,7 +7,7 @@ CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 GOVERNANCE_DATA="${CLAUDE_PLUGIN_ROOT}/moses-governance-mcp/data"
 GOVERNANCE_STATE="${GOVERNANCE_DATA}/governance_state.json"
 AUDIT_LEDGER="${GOVERNANCE_DATA}/audit_ledger.jsonl"
-ERROR_LOG="${CLAUDE_PLUGIN_ROOT}/data/hook_errors.log"
+ERROR_LOG="${CLAUDE_PLUGIN_ROOT}/moses-governance-mcp/data/hook_errors.log"
 
 # Ensure data directory exists
 mkdir -p "${GOVERNANCE_DATA}"

@@ -302,8 +302,9 @@ class GovernanceStore:
 
             # This is the common policy boundary. Every caller (MCP, CLI,
             # scripts, and hooks that commit state) receives identical checks.
-            from .audit import AuditLedger
+            from .audit import AuditLedger, prepare_ledger
             from .engine import GovernanceState, check_action_permitted
+            prepare_ledger(self.data_root / "audit_ledger.jsonl")
             audit = AuditLedger(self.data_root / "audit_ledger.jsonl").verify_integrity()
             if not audit.get("valid"):
                 raise CorruptStoreError(f"Audit ledger verification failed: {audit.get('reason', 'unknown error')}")
