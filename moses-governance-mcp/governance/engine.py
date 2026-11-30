@@ -7,6 +7,7 @@ assembles governed context for agent operations.
 Patent Pending: Serial No. 63/877,177
 """
 
+import re
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -340,8 +341,8 @@ _CONCEPT_SIGNALS: dict[str, list[str]] = {
     "destructive": [
         "delete", "remove", "drop", "destroy", "wipe", "purge", "rm -",
         "truncate", "erase", "overwrite", "nuke", "teardown", "shutdown",
-        "rmdir", "dd if=", "mkfs", "reset --hard", "branch -d", "shred",
-        "chmod -r", "chown -r",
+        "rmdir", "mkfs", "reset --hard", "branch -d", "tag -d", "stash drop",
+        "stash clear",
     ],
     "approval": [
         "approve", "sign", "authorize", "accept", "confirm", "ratify",
@@ -378,14 +379,27 @@ _CONCEPT_SIGNALS: dict[str, list[str]] = {
 }
 
 
+_DESTRUCTIVE_PATTERNS = (
+    re.compile(r"\bdd\b[^|;&\n]*\bof=", re.IGNORECASE),                 # dd ... of=<target>
+    re.compile(r"\b(?:chmod|chown|chgrp)\b[^|;&\n]*(?:\s-[A-Za-z]*R[A-Za-z]*\b|--recursive)"),
+    re.compile(r"\bshred\b"),
+    re.compile(r"\bgit\s+clean\b[^|;&\n]*\s-[A-Za-z]*f", re.IGNORECASE),
+    re.compile(r"\bgit\s+(?:checkout\s+--|restore)\s+\.(?:\s|$)"),
+)
+
+
 def _action_concepts(action: str) -> set[str]:
     """Extract semantic concepts present in an action description."""
     action_lower = action.lower()
-    return {
+    concepts = {
         concept
         for concept, signals in _CONCEPT_SIGNALS.items()
         if any(sig in action_lower for sig in signals)
     }
+    # Shell forms that substrings miss: flags can appear in any order.
+    if any(pattern.search(action) for pattern in _DESTRUCTIVE_PATTERNS):
+        concepts.add("destructive")
+    return concepts
 
 
 def _rule_triggered(rule: str, concepts: set[str]) -> bool:

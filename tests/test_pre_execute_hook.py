@@ -45,10 +45,33 @@ class PreExecuteHook(unittest.TestCase):
 
     def test_high_security_asks_for_other_destructive_commands(self):
         for posture in ("DEFENSE", "OFFENSE"):
-            for cmd in ("rmdir build", "dd if=/dev/zero of=/dev/disk2", "mkfs.ext4 /dev/sdb1",
-                        "git reset --hard HEAD~3", "git branch -D main", "shred -u notes.txt",
-                        "chmod -R 777 /"):
+            for cmd in ("rmdir build", "dd if=/dev/zero of=/dev/disk2", "dd of=/dev/disk2 if=/dev/zero",
+                        "mkfs.ext4 /dev/sdb1", "git reset --hard HEAD~3", "git branch -D main",
+                        "git tag -d v1.0", "git clean -fdx", "git stash drop", "git checkout -- .",
+                        "git restore .", "shred -u notes.txt", "chmod -R 777 /", "chmod 777 -R /",
+                        "chown --recursive root /srv"):
                 self.assertEqual(self.bash("High Security", posture, cmd), "ask", (posture, cmd))
+
+    def test_destructive_patterns_do_not_flag_benign_commands(self):
+        for cmd in ("chmod -r notes.txt", "chmod 644 notes.txt", "git add if=config.txt",
+                    "echo shredder", "git clean -n", "git restore notes.txt"):
+            self.assertEqual(self.bash("High Security", "DEFENSE", cmd), "allow", cmd)
+
+    def test_both_engine_copies_classify_alike(self):
+        import importlib.util
+        import sys
+        mods = []
+        for path in (REPO / "scripts" / "governance.py",
+                     REPO / "moses-governance-mcp" / "governance" / "engine.py"):
+            spec = importlib.util.spec_from_file_location(f"gov_{len(mods)}", path)
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules[spec.name] = mod
+            spec.loader.exec_module(mod)
+            mods.append(mod)
+        for cmd in ("dd of=/dev/disk2 if=/dev/zero", "chmod 777 -R /", "git tag -d v1", "shred x",
+                    "git clean -fd", "chmod -r notes.txt", "ls -la"):
+            self.assertEqual("destructive" in mods[0]._action_concepts(cmd),
+                             "destructive" in mods[1]._action_concepts(cmd), cmd)
 
     def test_prohibited_and_scout_block(self):
         self.assertEqual(self.bash("High Security", "DEFENSE", "git push origin main"), "deny")
