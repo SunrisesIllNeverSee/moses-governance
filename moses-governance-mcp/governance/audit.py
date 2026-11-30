@@ -281,6 +281,7 @@ def prepare_ledger(path: str | Path) -> None:
     path = Path(path)
     marker = path.with_name(path.name + ".format")
     if marker.exists():
+        _rotate_if_large(path)
         return
     path.parent.mkdir(parents=True, exist_ok=True)
     if not path.exists():
@@ -293,25 +294,98 @@ def prepare_ledger(path: str | Path) -> None:
     archive_ledger(path, integrity, label="legacy", action="legacy_ledger_archived")
 
 
+# The hook re-verifies the whole active ledger on every write-class tool call.
+# Past this size the active ledger is closed as a segment and a new one starts,
+# so that per-call check stays bounded. Segments stay on disk and each new
+# segment's first entry records the previous segment's file name, SHA-256 and
+# final hash. Older segments are not checked per call; verify them with
+# `audit.py verify --ledger <segment>`.
+def _segment_bytes() -> int:
+    try:
+        value = int(os.environ.get("MOSES_GOVERNANCE_LEDGER_SEGMENT_BYTES", str(4 * 1024 * 1024)))
+    except ValueError:
+        value = 4 * 1024 * 1024
+    return max(value, 64 * 1024)
+
+
+SEGMENT_BYTES = _segment_bytes()
+
+
+def _ledger_lock(path: Path):
+    lock_path = path.with_suffix(path.suffix + ".lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    return lock_path.open("a+")
+
+
+def _rotate_if_large(path: Path) -> None:
+    try:
+        if path.stat().st_size < SEGMENT_BYTES:
+            return
+    except OSError:
+        return
+    with _ledger_lock(path) as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        try:
+            if not path.exists() or path.stat().st_size < SEGMENT_BYTES:
+                return  # another process rotated it first
+            integrity = AuditLedger(path).verify_integrity()
+            if not integrity.get("valid"):
+                return  # never rotate a damaged ledger away; the hook fails closed on it
+            _archive_locked(path, integrity, label="segment", action="ledger_segment_started")
+        finally:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+
+
 def archive_ledger(path: str | Path, integrity: dict | None = None, *, label: str = "damaged",
                    action: str = "damaged_ledger_archived") -> Path:
     """Move a ledger aside (never delete it) and start a new chain whose first
     entry records the archived file's name, SHA-256 and why it was archived."""
     path = Path(path)
-    if integrity is None:
-        integrity = AuditLedger(path).verify_integrity() if path.exists() else {"valid": True}
-    digest = hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
+    with _ledger_lock(path) as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        try:
+            if integrity is None:
+                integrity = AuditLedger(path).verify_integrity() if path.exists() else {"valid": True}
+            return _archive_locked(path, integrity, label=label, action=action)
+        finally:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+
+
+def _archive_locked(path: Path, integrity: dict, *, label: str, action: str) -> Path:
+    """Caller holds the ledger lock. Moves the ledger to a unique name and writes
+    the new chain's first entry directly, so no other append can come first."""
+    raw = path.read_bytes() if path.exists() else b""
+    digest = hashlib.sha256(raw).hexdigest() if path.exists() else None
+    previous = AuditLedger(path).get_all() if path.exists() and integrity.get("valid") else []
+    last_hash = previous[-1].get("hash") if previous else None
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     archive = path.with_name(f"{path.stem}.{label}-{stamp}{path.suffix}")
+    counter = 1
+    while archive.exists():
+        archive = path.with_name(f"{path.stem}.{label}-{stamp}-{counter}{path.suffix}")
+        counter += 1
     if path.exists():
-        os.replace(path, archive)
+        os.link(path, archive)      # fails rather than overwrite an existing file
+        path.unlink()
     path.with_name(path.name + ".format").write_text(LEDGER_FORMAT)
-    AuditLedger(path).log_action(
-        component="audit",
-        action=action,
-        detail={"archived_to": archive.name, "sha256": digest,
-                "reason": integrity.get("reason"), "entries_checked": integrity.get("entries_checked")},
-    )
+    entry = {
+        "id": 0,
+        "timestamp": time.time(),
+        "iso_time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "component": "audit",
+        "action": action,
+        "agent": "",
+        "governance": {"mode": "", "posture": "", "role": ""},
+        "detail": {"archived_to": archive.name if raw or digest else None, "sha256": digest,
+                   "previous_last_hash": last_hash, "reason": integrity.get("reason"),
+                   "entries_checked": integrity.get("entries_checked")},
+        "previous_hash": "0" * 64,
+    }
+    entry["hash"] = AuditLedger._hash_entry(None, entry)
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
     return archive
 
 

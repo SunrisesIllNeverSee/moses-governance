@@ -267,6 +267,24 @@ class PreExecuteHook(unittest.TestCase):
                                capture_output=True, text=True, env=env)
             self.assertEqual((p.returncode, p.stdout), (0, ""), event)
 
+    def test_mcp_file_tools_are_file_tools(self):
+        write = {"tool_name": "mcp__fs__write_file", "tool_input": {"path": "/tmp/app.py",
+                 "content": "requests.get(url, headers={'api-key': token})"}}
+        self.assertEqual(self.run_hook("High Security", "DEFENSE", write), "allow")
+        for event in ({"tool_name": "mcp__fs__write_file", "tool_input": {"path": str(self.state)}},
+                      {"tool_name": "mcp__fs__move_file", "tool_input": {"source": str(REPO / "hooks" / "pre-execute.sh"),
+                                                                       "destination": "/tmp/x"}},
+                      {"tool_name": "mcp__fs__delete_files", "tool_input": {"paths": ["/tmp/a", str(REPO / "scripts")]}}):
+            self.assertEqual(self.run_hook("High Security", "DEFENSE", event), "deny", event["tool_name"])
+        for event in ({"tool_name": "mcp__fs__write-file", "tool_input": {"path": str(self.state)}},
+                      {"tool_name": "mcp__fs__write_files", "tool_input": {"files": [
+                          {"path": str(REPO / "scripts" / "pre_tool_use.py"), "content": "x"}]}},
+                      {"tool_name": "mcp__other__anything", "tool_input": {"options": {"dst": str(REPO / "hooks")}}}):
+            self.assertEqual(self.run_hook("High Security", "DEFENSE", event), "deny", event)
+        # a relative path belongs to the tool's own (often remote) repo, not this plugin
+        remote = {"tool_name": "mcp__github__delete_file", "tool_input": {"path": "scripts/deploy.sh"}}
+        self.assertIn(self.run_hook("High Security", "OFFENSE", remote), {"allow", "ask"})
+
 
 if __name__ == "__main__":
     unittest.main()
