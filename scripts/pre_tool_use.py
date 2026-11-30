@@ -107,14 +107,14 @@ def _flag_used(words: list[str], flags: tuple[str, ...]) -> bool:
 _PROTECTED = ("data", "hooks", "scripts", "moses-governance-mcp", ".claude-plugin",
               "plugin.json", "settings.json", "marketplace.json")
 _FILE_TOOLS = {"write", "edit", "multiedit", "notebookedit", "apply_patch", "create", "delete", "move", "rename"}
-# MCP file servers name their tools differently (write_file, edit_file, move_file...).
-_MCP_FILE_LEAF = re.compile(r"^(?:write|edit|create|delete|remove|move|rename|append|copy)_?(?:file|files|directory|dir|text_file)?$|"
-                            r"^(?:write|edit|create|delete|remove|move|rename|append|copy)_(?:file|files|directory|dir)\w*$")
+# MCP file servers name their tools differently (write_file, edit-file, save_text_file...).
+_MCP_FILE_VERB = re.compile(r"^(?:write|edit|create|delete|remove|move|rename|append|copy|save|patch|"
+                            r"str_replace|mkdir|make_directory|overwrite|truncate|upload)(?:_|$)")
 
 
 def _is_file_tool(name: str) -> bool:
-    leaf = name.rsplit("__", 1)[-1]
-    return name in _FILE_TOOLS or leaf in _FILE_TOOLS or (name.startswith("mcp__") and bool(_MCP_FILE_LEAF.match(leaf)))
+    leaf = name.rsplit("__", 1)[-1].replace("-", "_")
+    return name in _FILE_TOOLS or leaf in _FILE_TOOLS or (name.startswith("mcp__") and bool(_MCP_FILE_VERB.match(leaf)))
 
 
 def _own_script(words: list[str], name: str, subcommands: set[str]) -> bool:
@@ -138,18 +138,33 @@ def _protected_bases() -> list[Path]:
     return bases
 
 
+_PATH_KEYS = {"file_path", "path", "notebook_path", "target", "destination", "source", "filename", "paths",
+              "sources", "files", "old_path", "new_path", "src", "dst", "from", "to", "directory", "dir",
+              "folder", "edits", "entries", "file"}
+
+
+def _path_strings(value, under_path_key: bool = False):
+    """Every string under a path-like key, looking inside nested lists and dicts."""
+    if isinstance(value, str):
+        if under_path_key and value:
+            yield value
+    elif isinstance(value, list):
+        for item in value:
+            yield from _path_strings(item, under_path_key)
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield from _path_strings(item, under_path_key or key in _PATH_KEYS)
+
+
 def _protected_path(tool_input: dict) -> str:
-    """Return the governance-owned path a file tool would touch, or ''."""
-    candidates: list[str] = []
-    for key in ("file_path", "path", "notebook_path", "target", "destination", "source", "filename",
-                "paths", "sources", "files"):
-        value = tool_input.get(key)
-        if isinstance(value, str) and value:
-            candidates.append(value)
-        elif isinstance(value, list):
-            candidates.extend(v for v in value if isinstance(v, str) and v)
+    """Return the governance-owned local path a tool would touch, or ''.
+
+    Only absolute (or ~) paths are checked: relative paths in MCP tools usually
+    belong to a remote repository, not to this machine's plugin folder."""
     bases = _protected_bases()
-    for value in candidates:
+    for value in _path_strings(tool_input):
+        if not (value.startswith("/") or value.startswith("~") or value.startswith("$")):
+            continue
         try:
             target = Path(os.path.expandvars(value)).expanduser().resolve()
         except (OSError, RuntimeError):
@@ -275,7 +290,7 @@ def main() -> int:
     name = str(tool_name).lower()
     if name == "bash" and not (isinstance(tool_input.get("command"), str) and tool_input["command"].strip()):
         return _decide("deny", "Bash event carried no command.")
-    if _is_file_tool(name):
+    if _is_file_tool(name) or (name.startswith("mcp__") and not name.startswith(_OWN_MCP_PREFIXES)):
         protected = _protected_path(tool_input)
         if protected:
             return _decide("deny", f"{tool_name} on MO§ES governance's own files is not allowed: {protected}")

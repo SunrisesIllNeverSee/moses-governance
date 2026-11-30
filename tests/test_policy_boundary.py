@@ -187,6 +187,10 @@ class PolicyBoundaryTests(unittest.TestCase):
             self.assertTrue(first["detail"]["previous_last_hash"])
             for seg in segments:
                 self.assertTrue(AuditLedger(seg).verify_integrity()["valid"])
+            # several rotations inside one second never overwrite each other
+            self.assertEqual(len(segments), len({s.name for s in segments}))
+            total = sum(len(AuditLedger(seg).get_all()) for seg in segments) + len(AuditLedger(path).get_all())
+            self.assertGreaterEqual(total, 12)
         finally:
             audit_mod.SEGMENT_BYTES = old
 
