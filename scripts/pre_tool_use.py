@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / "moses-governance-mcp"))
 try:
     from governance.engine import GovernanceState, check_action_permitted  # noqa: E402
     from governance.store import GovernanceStore, GovernanceStoreError  # noqa: E402
-    from governance.audit import AuditLedger, default_ledger_path, prepare_ledger, verify_appended  # noqa: E402
+    from governance.audit import AuditLedger, default_ledger_path, prepare_ledger  # noqa: E402
 except Exception as _import_error:  # pragma: no cover - exercised only on broken installs
     # Never crash open: tell the shell wrapper to block (it allows only when
     # governance was never configured).
@@ -237,7 +237,7 @@ def main() -> int:
         snapshot = store.read()
         ledger_path = default_ledger_path()
         prepare_ledger(ledger_path)
-        audit = verify_appended(ledger_path)
+        audit = AuditLedger(ledger_path).verify_integrity()
         if not audit.get("valid"):
             raise GovernanceStoreError(f"Audit ledger verification failed: {audit.get('reason', 'unknown error')}")
         decision = check_action_permitted(action, GovernanceState(**snapshot.state))

@@ -137,25 +137,6 @@ class PolicyBoundaryTests(unittest.TestCase):
         self.assertEqual(path, (plugin / "moses-governance-mcp" / "data" / "governance_state.json").resolve())
         self.assertEqual(GovernanceStore(path).read().state["posture"], "DEFENSE")
 
-    def test_incremental_ledger_check(self):
-        from governance.audit import verify_appended
-        path = Path(self.temp.name) / "inc.jsonl"
-        ledger = AuditLedger(path)
-        for i in range(3):
-            ledger.log_action("t", f"a{i}", {})
-        self.assertTrue(verify_appended(path)["valid"])           # full check, cache written
-        AuditLedger(path).log_action("t", "a3", {})
-        result = verify_appended(path)
-        self.assertTrue(result["valid"])
-        self.assertEqual(result.get("entries_checked"), 1)        # only the new entry
-        with path.open("a") as f:                                  # forged append
-            f.write(json.dumps({"id": 4, "previous_hash": "0" * 64, "hash": "x"}) + "\n")
-        self.assertFalse(verify_appended(path)["valid"])
-        lines = path.read_text().splitlines()[:4]                  # rewrite the last verified line
-        lines[3] = lines[3].replace('"a3"', '"zz"')
-        path.write_text("\n".join(lines) + "\n")
-        self.assertFalse(verify_appended(path)["valid"])           # falls back to a full check
-
     def test_edited_constitution_file_is_not_trusted(self):
         from governance import meta
         target = Path(self.temp.name) / "data_root"
@@ -173,9 +154,18 @@ class PolicyBoundaryTests(unittest.TestCase):
             meta.DATA_DIR, meta._store = target, EmptyStore()
             self.assertTrue(meta._load_json(copy))                 # shipped bytes: trusted
             copy.write_text('{"version": "edited"}')
-            self.assertEqual(meta._load_json(copy), {})            # edited on disk: ignored
+            with self.assertRaises(GovernanceStoreError):          # edited on disk: refused
+                meta._load_json(copy)
         finally:
             meta.DATA_DIR, meta._store = original_dir, original_store
+
+    def test_shipped_constitution_matches_pinned_hashes(self):
+        import hashlib
+        from governance import meta
+        for name, digest in meta._SHIPPED_RESOURCES.items():
+            shipped = ROOT / "moses-governance-mcp" / "data" / name
+            self.assertEqual(hashlib.sha256(shipped.read_bytes()).hexdigest(), digest,
+                             f"update _SHIPPED_RESOURCES in meta.py after editing {name}")
 
     def test_approval_fails_closed_for_all_signature_shapes(self):
         for signature in ("", "operator:root", "hmac:" + "a" * 64, "broken"):

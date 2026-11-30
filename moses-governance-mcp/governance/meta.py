@@ -148,8 +148,10 @@ def _load_json(path: Path) -> dict:
         return {}
     raw = path.read_bytes()
     if relative in _SHIPPED_RESOURCES and hashlib.sha256(raw).hexdigest() != _SHIPPED_RESOURCES[relative]:
-        # Not in the verified store and not the shipped file: unverified.
-        return {}
+        # Not in the verified store and not the shipped file: refuse it (fail
+        # closed) rather than run with edited or empty rules.
+        raise GovernanceStoreError(
+            f"{relative} on disk does not match the shipped file and is not in the verified store.")
     return json.loads(raw)
 
 

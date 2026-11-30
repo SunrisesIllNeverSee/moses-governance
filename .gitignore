@@ -46,5 +46,4 @@ skylos-sec.json
 
 # Runtime governance store (created on first use)
 moses-governance-mcp/data/*.sqlite3
-moses-governance-mcp/data/*.verified
 moses-governance-mcp/data/*.format
