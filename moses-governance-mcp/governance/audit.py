@@ -281,6 +281,7 @@ def prepare_ledger(path: str | Path) -> None:
     path = Path(path)
     marker = path.with_name(path.name + ".format")
     if marker.exists():
+        _rotate_if_large(path)
         return
     path.parent.mkdir(parents=True, exist_ok=True)
     if not path.exists():
@@ -293,6 +294,26 @@ def prepare_ledger(path: str | Path) -> None:
     archive_ledger(path, integrity, label="legacy", action="legacy_ledger_archived")
 
 
+# The hook re-verifies the whole active ledger on every write-class tool call.
+# Past this size the active ledger is closed as a segment and a new one starts,
+# so that per-call check stays bounded. Segments stay on disk and each new
+# segment's first entry records the previous segment's file name, SHA-256 and
+# final hash, so the full history remains one verifiable chain of segments.
+SEGMENT_BYTES = int(os.environ.get("MOSES_GOVERNANCE_LEDGER_SEGMENT_BYTES", str(4 * 1024 * 1024)))
+
+
+def _rotate_if_large(path: Path) -> None:
+    try:
+        if path.stat().st_size < SEGMENT_BYTES:
+            return
+    except OSError:
+        return
+    integrity = AuditLedger(path).verify_integrity()
+    if not integrity.get("valid"):
+        return  # never rotate a damaged ledger away; the hook fails closed on it
+    archive_ledger(path, integrity, label="segment", action="ledger_segment_started")
+
+
 def archive_ledger(path: str | Path, integrity: dict | None = None, *, label: str = "damaged",
                    action: str = "damaged_ledger_archived") -> Path:
     """Move a ledger aside (never delete it) and start a new chain whose first
@@ -301,6 +322,8 @@ def archive_ledger(path: str | Path, integrity: dict | None = None, *, label: st
     if integrity is None:
         integrity = AuditLedger(path).verify_integrity() if path.exists() else {"valid": True}
     digest = hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
+    previous = AuditLedger(path).get_all() if path.exists() and integrity.get("valid") else []
+    last_hash = previous[-1].get("hash") if previous else None
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     archive = path.with_name(f"{path.stem}.{label}-{stamp}{path.suffix}")
     if path.exists():
@@ -309,7 +332,7 @@ def archive_ledger(path: str | Path, integrity: dict | None = None, *, label: st
     AuditLedger(path).log_action(
         component="audit",
         action=action,
-        detail={"archived_to": archive.name, "sha256": digest,
+        detail={"archived_to": archive.name, "sha256": digest, "previous_last_hash": last_hash,
                 "reason": integrity.get("reason"), "entries_checked": integrity.get("entries_checked")},
     )
     return archive

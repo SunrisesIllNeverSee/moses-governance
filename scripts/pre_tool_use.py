@@ -107,6 +107,14 @@ def _flag_used(words: list[str], flags: tuple[str, ...]) -> bool:
 _PROTECTED = ("data", "hooks", "scripts", "moses-governance-mcp", ".claude-plugin",
               "plugin.json", "settings.json", "marketplace.json")
 _FILE_TOOLS = {"write", "edit", "multiedit", "notebookedit", "apply_patch", "create", "delete", "move", "rename"}
+# MCP file servers name their tools differently (write_file, edit_file, move_file...).
+_MCP_FILE_LEAF = re.compile(r"^(?:write|edit|create|delete|remove|move|rename|append|copy)_?(?:file|files|directory|dir|text_file)?$|"
+                            r"^(?:write|edit|create|delete|remove|move|rename|append|copy)_(?:file|files|directory|dir)\w*$")
+
+
+def _is_file_tool(name: str) -> bool:
+    leaf = name.rsplit("__", 1)[-1]
+    return name in _FILE_TOOLS or leaf in _FILE_TOOLS or (name.startswith("mcp__") and bool(_MCP_FILE_LEAF.match(leaf)))
 
 
 def _own_script(words: list[str], name: str, subcommands: set[str]) -> bool:
@@ -132,15 +140,21 @@ def _protected_bases() -> list[Path]:
 
 def _protected_path(tool_input: dict) -> str:
     """Return the governance-owned path a file tool would touch, or ''."""
-    for key in ("file_path", "path", "notebook_path", "target", "destination"):
+    candidates: list[str] = []
+    for key in ("file_path", "path", "notebook_path", "target", "destination", "source", "filename",
+                "paths", "sources", "files"):
         value = tool_input.get(key)
-        if not isinstance(value, str) or not value:
-            continue
+        if isinstance(value, str) and value:
+            candidates.append(value)
+        elif isinstance(value, list):
+            candidates.extend(v for v in value if isinstance(v, str) and v)
+    bases = _protected_bases()
+    for value in candidates:
         try:
             target = Path(os.path.expandvars(value)).expanduser().resolve()
         except (OSError, RuntimeError):
             return value
-        for base in _protected_bases():
+        for base in bases:
             if target == base or base in target.parents:
                 return value
     return ""
@@ -214,10 +228,11 @@ def _tool_action(tool_name: str, tool_input: dict) -> tuple[bool, str]:
                 _own_script(words, "vault.py", {"list"})) and not _flag_used(words, ("--state",)):
             return False, ""
         return True, f"write/update governance state via shell action: {command}"
-    if name in _FILE_TOOLS:
+    if _is_file_tool(name):
         # Judge file tools by what they do, not by the words in the file: content
         # such as "requests.get(url)" must not trip keyword rules.
-        verb = "delete" if name == "delete" else "write/update"
+        leaf = name.rsplit("__", 1)[-1]
+        verb = "delete" if leaf.startswith(("delete", "remove")) else "write/update"
         return True, f"{verb} a file via {tool_name}"
     writes = {"bash", "apply_patch", "edit", "write", "create", "delete", "move", "rename"}
     if name in writes or name.startswith("mcp__"):
@@ -260,7 +275,7 @@ def main() -> int:
     name = str(tool_name).lower()
     if name == "bash" and not (isinstance(tool_input.get("command"), str) and tool_input["command"].strip()):
         return _decide("deny", "Bash event carried no command.")
-    if name in _FILE_TOOLS or name.rsplit("__", 1)[-1] in _FILE_TOOLS:
+    if _is_file_tool(name):
         protected = _protected_path(tool_input)
         if protected:
             return _decide("deny", f"{tool_name} on MO§ES governance's own files is not allowed: {protected}")

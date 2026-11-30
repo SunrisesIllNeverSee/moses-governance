@@ -4,6 +4,17 @@ All notable changes to the MO§ES™ Governance plugin will be documented in thi
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioned per [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.2] - 2026-11-30
+
+### Fixed
+- File tools from other MCP servers (`write_file`, `edit_file`, `move_file`, `delete_files`, ...) are treated like Claude Code's Write/Edit: judged by what they do, not by words in their content, and kept off governance-owned paths (including list-valued `paths`/`sources`).
+- The per-call audit check stays bounded: past 4 MB (`MOSES_GOVERNANCE_LEDGER_SEGMENT_BYTES`) the active ledger is closed as a segment and a new one starts. Each new segment's first entry records the previous segment's file name, SHA-256 and final hash. A damaged ledger is never rotated away.
+
+### Known limits
+- Not a sandbox (see README "Current Limitations").
+- Destructive-action detection is keyword- and pattern-based; commands such as `unlink`, `docker system prune` or `python -c "os.unlink(...)"` pass in DEFENSE without a prompt.
+- Only the active ledger segment is checked on each call; `audit.py verify --ledger <segment>` checks older segments.
+
 ## [1.2.1] - 2026-11-30
 
 ### Fixed (independent review)

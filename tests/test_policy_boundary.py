@@ -169,6 +169,27 @@ class PolicyBoundaryTests(unittest.TestCase):
             self.assertEqual(hashlib.sha256(shipped.read_bytes()).hexdigest(), digest,
                              f"update _SHIPPED_RESOURCES in meta.py after editing {name}")
 
+    def test_large_ledger_rotates_into_chained_segments(self):
+        from governance import audit as audit_mod
+        path = Path(self.temp.name) / "seg.jsonl"
+        old = audit_mod.SEGMENT_BYTES
+        try:
+            audit_mod.SEGMENT_BYTES = 2000
+            ledger = AuditLedger(path)
+            for i in range(12):
+                ledger.log_action("t", f"a{i}", {"pad": "x" * 100})
+            segments = list(Path(self.temp.name).glob("seg.segment-*.jsonl"))
+            self.assertGreaterEqual(len(segments), 1)
+            self.assertLess(path.stat().st_size, 2000 + 600)
+            self.assertTrue(AuditLedger(path).verify_integrity()["valid"])
+            first = AuditLedger(path).get_all()[0]
+            self.assertEqual(first["action"], "ledger_segment_started")
+            self.assertTrue(first["detail"]["previous_last_hash"])
+            for seg in segments:
+                self.assertTrue(AuditLedger(seg).verify_integrity()["valid"])
+        finally:
+            audit_mod.SEGMENT_BYTES = old
+
     def test_approval_fails_closed_for_all_signature_shapes(self):
         for signature in ("", "operator:root", "hmac:" + "a" * 64, "broken"):
             valid, reason = _verify_operator_sig(signature, "proposal")
