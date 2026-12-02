@@ -84,9 +84,9 @@ _SEED_FILES = ("constitution.json", "core_principles.json", "amendments.jsonl")
 
 
 def default_state_path() -> Path:
-    configured = os.environ.get("MOSES_GOVERNANCE_STATE_FILE")
-    if configured:
-        return Path(os.path.expandvars(configured)).expanduser().resolve()
+    # MOSES_GOVERNANCE_DATA_DIR takes precedence over MOSES_GOVERNANCE_STATE_FILE
+    # (and over MOSES_GOVERNANCE_AUDIT_FILE in audit.default_ledger_path), so an
+    # isolated run cannot be redirected to a real store by a stray variable.
     data_dir = os.environ.get("MOSES_GOVERNANCE_DATA_DIR")
     if data_dir:
         # Isolated data dir (state, ledger, proposals all live inside it). Seed it
@@ -100,6 +100,9 @@ def default_state_path() -> Path:
                 if src.is_file() and not dst.exists():
                     shutil.copy2(src, dst)
         return root / "governance_state.json"
+    configured = os.environ.get("MOSES_GOVERNANCE_STATE_FILE")
+    if configured:
+        return Path(os.path.expandvars(configured)).expanduser().resolve()
     path = Path(__file__).resolve().parent.parent / "data" / "governance_state.json"
     _carry_over_plugin_state(path)
     return path

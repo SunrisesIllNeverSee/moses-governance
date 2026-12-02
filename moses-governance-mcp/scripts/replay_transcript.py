@@ -6,20 +6,33 @@ executed and no authority is granted. This script only re-runs recorded tool
 calls against a fresh, isolated store and reports whether the outputs match.
 
 Usage:
-  replay_transcript.py replay TRANSCRIPT.json [--verbose]
+  replay_transcript.py replay TRANSCRIPT.json [--quiet] [--allow-commit-mismatch]
+                                              [--allow-scorer-mismatch]
       Replay each step against a fresh isolated data dir; print per-step
-      MATCH / MISMATCH; exit 1 if any step mismatches.
+      MATCH / MISMATCH. Exit 1 if any step mismatches, if the recorded commit
+      differs from this checkout (unless --allow-commit-mismatch), or if the
+      commitment scorer differs (scikit-learn present vs absent; unless
+      --allow-scorer-mismatch). --quiet hides per-step difference detail.
   replay_transcript.py record CALLS.json [-o TRANSCRIPT.json]
       CALLS.json is {"steps":[{"tool":..., "args":{...}}, ...]}. Runs the calls
       against a fresh isolated store and writes a transcript with outputs.
 
 Transcript format (schema "moses-governance-participate/v1"):
-  {"schema": ..., "server": {"version","commit"}, "advisory_statement": str,
+  {"schema": ..., "server": {"version","commit"},
+   "environment": {"fastmcp","scikit_learn","python"}, "advisory_statement": str,
    "steps": [{"tool": str, "args": {...}, "output": {...}}]}
   A step that raised an error has "output": {"error": "<message>"}.
 
-Volatile fields (timestamps, per-run transition hashes, session-scoped ids) are
-ignored when comparing; state_hash and generation are compared.
+Only these run-specific parts are ignored when comparing:
+  - timestamps (`timestamp`, `iso_time`) wherever they appear;
+  - `transition_hash` (chained over timestamps);
+  - ledger entry `hash` / `previous_hash` inside audit_recent entries
+    (chained over timestamps);
+  - the session id (last segment) of `hash_onchain`.
+Deterministic hashes are compared: `state_hash`, `generation`, `hash_config`,
+`hash_content` and the first segments of `hash_onchain`.
+Error steps are compared on the message with the "Error calling tool '...':"
+wrapper removed (equal, or one contained in the other), not on raw text.
 """
 from __future__ import annotations
 
@@ -27,6 +40,7 @@ import argparse
 import asyncio
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -36,21 +50,47 @@ from pathlib import Path
 SCHEMA = "moses-governance-participate/v1"
 MCP_ROOT = Path(__file__).resolve().parent.parent
 
-# Fields that legitimately differ between runs of the same call sequence.
-VOLATILE = {"transition_hash", "timestamp", "ts", "created_at", "updated_at", "time",
-            "iso_time", "hash_onchain", "entry_hash", "prev_hash", "previous_hash", "hash",
-            "id", "session_id"}
+# Run-specific fields (see module docstring). Nothing else is scrubbed.
+VOLATILE_KEYS = {"timestamp", "iso_time", "transition_hash"}
+LEDGER_CHAIN_KEYS = {"hash", "previous_hash"}  # only inside audit_recent entries
 
 ADVISORY = ("Every decision is an advisory simulation. Nothing was executed and no "
             "authority was claimed or granted.")
 
 
-def _scrub(value):
-    if isinstance(value, dict):
-        return {k: _scrub(v) for k, v in value.items() if k not in VOLATILE}
-    if isinstance(value, list):
-        return [_scrub(v) for v in value]
-    return value
+def _scrub(tool: str, value):
+    def walk(v, in_ledger=False):
+        if isinstance(v, dict):
+            out = {}
+            for k, x in v.items():
+                if k in VOLATILE_KEYS or (in_ledger and k in LEDGER_CHAIN_KEYS):
+                    continue
+                if k == "hash_onchain" and isinstance(x, str):
+                    x = x.rsplit("|", 1)[0] + "|<session>"
+                out[k] = walk(x, in_ledger or (tool == "audit_recent" and k == "entries"))
+            return out
+        if isinstance(v, list):
+            return [walk(x, in_ledger) for x in v]
+        return v
+    return walk(value)
+
+
+_ERR_PREFIX = re.compile(r"^Error calling tool '[^']*':\s*")
+
+
+def _err_core(out):
+    if isinstance(out, dict) and set(out) == {"error"} and isinstance(out["error"], str):
+        return _ERR_PREFIX.sub("", out["error"]).strip()
+    return None
+
+
+def _compare(tool: str, recorded, replayed) -> list[str]:
+    ra, rb = _err_core(recorded), _err_core(replayed)
+    if ra is not None or rb is not None:
+        if ra is None or rb is None:
+            return [f"$: recorded {'error' if ra is not None else 'result'}, replay {'error' if rb is not None else 'result'}"]
+        return [] if (ra in rb or rb in ra) else [f"$.error: {ra[:100]!r} != {rb[:100]!r}"]
+    return list(_diff(_scrub(tool, recorded), _scrub(tool, replayed)))
 
 
 def _diff(a, b, path="$"):
@@ -118,12 +158,23 @@ def _version() -> str:
     return m.group(1) if m else "unknown"
 
 
+def _environment() -> dict:
+    from importlib import metadata, util
+    try:
+        fm = metadata.version("fastmcp")
+    except Exception:
+        fm = "unknown"
+    return {"fastmcp": fm, "scikit_learn": util.find_spec("sklearn") is not None,
+            "python": ".".join(map(str, sys.version_info[:3]))}
+
+
 def cmd_record(args) -> int:
     calls = json.loads(Path(args.calls).read_text(encoding="utf-8"))["steps"]
     outputs = asyncio.run(_run(calls))
     transcript = {
         "schema": SCHEMA,
         "server": {"version": _version(), "commit": _commit()},
+        "environment": _environment(),
         "advisory_statement": ADVISORY,
         "steps": [{"tool": c["tool"], "args": c.get("args", {}), "output": o}
                   for c, o in zip(calls, outputs)],
@@ -145,10 +196,32 @@ def cmd_replay(args) -> int:
     print(f"Recorded against server version={meta.get('version')} commit={meta.get('commit')}")
     print(f"This checkout: version={_version()} commit={_commit()}")
     print("Reminder: replay checks reproducibility of advisory simulations only.")
+    fail = False
+    rec_env, env = transcript.get("environment", {}), _environment()
+    if meta.get("commit") != _commit():
+        msg = f"commit mismatch: recorded {meta.get('commit')} != {_commit()}"
+        if args.allow_commit_mismatch:
+            print("warning: " + msg)
+        else:
+            print("FAIL: " + msg + " (use --allow-commit-mismatch to replay anyway)")
+            fail = True
+    if rec_env.get("scikit_learn") != env["scikit_learn"]:
+        scorer = lambda b: "tfidf" if b else "word_overlap"  # noqa: E731
+        msg = (f"commitment scorer mismatch: recorded {scorer(rec_env.get('scikit_learn'))} "
+               f"!= {scorer(env['scikit_learn'])}")
+        if args.allow_scorer_mismatch:
+            print("warning: " + msg)
+        else:
+            print("FAIL: " + msg + " (use --allow-scorer-mismatch to replay anyway)")
+            fail = True
+    if rec_env.get("fastmcp") != env["fastmcp"]:
+        print(f"warning: fastmcp version recorded {rec_env.get('fastmcp')} != {env['fastmcp']}")
+    if fail:
+        return 1
     replayed = asyncio.run(_run(steps))
     bad = 0
     for i, (step, new) in enumerate(zip(steps, replayed), 1):
-        diffs = list(_diff(_scrub(step.get("output")), _scrub(new)))
+        diffs = _compare(step["tool"], step.get("output"), new)
         status = "MATCH" if not diffs else "MISMATCH"
         bad += bool(diffs)
         print(f"step {i:>3} {status:<8} {step['tool']}")
@@ -163,6 +236,8 @@ def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("replay"); r.add_argument("transcript"); r.add_argument("--quiet", action="store_true")
+    r.add_argument("--allow-commit-mismatch", action="store_true")
+    r.add_argument("--allow-scorer-mismatch", action="store_true")
     r.set_defaults(fn=cmd_replay)
     c = sub.add_parser("record"); c.add_argument("calls"); c.add_argument("-o", "--output")
     c.set_defaults(fn=cmd_record)

@@ -19,7 +19,9 @@ def _run(*args):
 
 
 def test_example_transcript_replays_clean():
-    res = _run("replay", str(EXAMPLE))
+    # HEAD moves on every commit, so the committed example is replayed with the
+    # commit check relaxed; a freshly recorded transcript is checked strictly below.
+    res = _run("replay", str(EXAMPLE), "--allow-commit-mismatch")
     assert res.returncode == 0, res.stdout + res.stderr
     assert "MISMATCH" not in res.stdout
     assert "steps match" in res.stdout
@@ -32,7 +34,7 @@ def test_tampered_decision_is_reported(tmp_path):
     t2["steps"][idx]["output"]["permitted"] = not t2["steps"][idx]["output"]["permitted"]
     bad = tmp_path / "tampered.json"
     bad.write_text(json.dumps(t2))
-    res = _run("replay", str(bad))
+    res = _run("replay", str(bad), "--allow-commit-mismatch")
     assert res.returncode == 1
     assert f"step {idx + 1:>3} MISMATCH" in res.stdout
 
@@ -40,7 +42,7 @@ def test_tampered_decision_is_reported(tmp_path):
 def test_replay_does_not_touch_repo_data():
     data = MCP / "data"
     before = sorted(p.name for p in data.iterdir())
-    _run("replay", str(EXAMPLE))
+    _run("replay", str(EXAMPLE), "--allow-commit-mismatch")
     assert sorted(p.name for p in data.iterdir()) == before
 
 
@@ -56,3 +58,75 @@ def test_data_dir_env_isolates_state(tmp_path):
     assert out.returncode == 0, out.stderr
     assert Path(out.stdout.strip()) == (tmp_path / "d" / "governance_state.json").resolve()
     assert (tmp_path / "d" / "constitution.json").is_file()
+
+
+def _record(tmp_path):
+    out = tmp_path / "fresh.json"
+    res = _run("record", str(MCP / "examples" / "participation_calls.json"), "-o", str(out))
+    assert res.returncode == 0, res.stderr
+    return out, json.loads(out.read_text())
+
+
+def test_fresh_recording_replays_without_flags(tmp_path):
+    out, t = _record(tmp_path)
+    assert {"fastmcp", "scikit_learn", "python"} <= set(t["environment"])
+    res = _run("replay", str(out))
+    assert res.returncode == 0, res.stdout
+    assert "14/14" in res.stdout
+
+
+def test_commit_mismatch_fails_unless_allowed(tmp_path):
+    out, t = _record(tmp_path)
+    t["server"]["commit"] = "0" * 40
+    out.write_text(json.dumps(t))
+    res = _run("replay", str(out))
+    assert res.returncode == 1 and "commit mismatch" in res.stdout
+    assert _run("replay", str(out), "--allow-commit-mismatch").returncode == 0
+
+
+def test_scorer_mismatch_fails_unless_allowed(tmp_path):
+    out, t = _record(tmp_path)
+    t["environment"]["scikit_learn"] = not t["environment"]["scikit_learn"]
+    out.write_text(json.dumps(t))
+    res = _run("replay", str(out))
+    assert res.returncode == 1 and "scorer mismatch" in res.stdout
+
+
+def test_deterministic_hashes_are_compared_not_scrubbed(tmp_path):
+    out, t = _record(tmp_path)
+    for s in t["steps"]:
+        if s["tool"] == "govern_get_status":
+            s["output"]["state_hash"] = "f" * 64
+            break
+    out.write_text(json.dumps(t))
+    res = _run("replay", str(out))
+    assert res.returncode == 1 and "MISMATCH" in res.stdout and "state_hash" in res.stdout
+
+
+def test_error_steps_compare_on_message_not_wrapper(tmp_path):
+    out, t = _record(tmp_path)
+    for s in t["steps"]:
+        if "error" in s["output"]:
+            s["output"]["error"] = "Error calling tool 'other': " + s["output"]["error"].split(": ", 1)[1]
+    out.write_text(json.dumps(t))
+    assert _run("replay", str(out)).returncode == 0
+
+
+def _state_path(tmp_path, extra_env):
+    code = ("import sys;sys.path.insert(0,%r);from governance.store import default_state_path as d;"
+            "from governance.audit import default_ledger_path as l;print(d());print(l())" % str(MCP))
+    env = {"PATH": "/usr/bin:/bin", "MOSES_GOVERNANCE_HOME": str(tmp_path / "h"), **extra_env}
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env)
+    assert out.returncode == 0, out.stderr
+    return [Path(x) for x in out.stdout.split()]
+
+
+def test_data_dir_wins_over_state_and_audit_file(tmp_path):
+    d = tmp_path / "iso"
+    state, ledger = _state_path(tmp_path, {
+        "MOSES_GOVERNANCE_DATA_DIR": str(d),
+        "MOSES_GOVERNANCE_STATE_FILE": str(tmp_path / "real" / "governance_state.json"),
+        "MOSES_GOVERNANCE_AUDIT_FILE": str(tmp_path / "real" / "ledger.jsonl")})
+    assert state == (d / "governance_state.json").resolve()
+    assert ledger == (d / "audit_ledger.jsonl").resolve()
+    assert not (tmp_path / "real").exists()
