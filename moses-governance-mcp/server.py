@@ -396,7 +396,7 @@ def audit_recent(n: int = 10, ctx: Context | None = None) -> dict:
     Returns: {"entries": [...], "count": int}
     """
     session_id = _resolve_session(ctx)
-    entries = _get_ledger(session_id).recent(n)
+    entries = _get_ledger(session_id).get_recent(n)
     return {"entries": entries, "count": len(entries)}
 
 

@@ -1,10 +1,15 @@
 {
   "name": "moses-governance",
-  "version": "1.1.0",
-  "description": "Constitutional governance engine for AI agents. Enforces behavioral modes, role hierarchy, posture controls, and cryptographic audit trails.",
+  "version": "1.2.0",
+  "description": "Constitutional governance engine for AI agents. Returns advisory, simulated governance decisions (mode, posture, role, action checks, commitment drift) with a hash-chained audit ledger. Decisions are simulations: the server executes nothing and grants no authority.",
   "vendor": "Ello Cello LLC",
-  "homepage": "https://mos2es.io",
-  "repository": "https://github.com/SunrisesIllNeverSee/moses-governance-mcp",
+  "homepage": "https://mos2es.com",
+  "repository": "https://github.com/SunrisesIllNeverSee/moses-governance",
+  "repository_path": "moses-governance-mcp",
+  "documentation": "https://github.com/SunrisesIllNeverSee/moses-governance/blob/main/moses-governance-mcp/PARTICIPATE.md",
+  "transport": [
+    "stdio"
+  ],
   "capabilities": {
     "tools": true,
     "resources": false,
@@ -23,9 +28,22 @@
     "audit_log",
     "audit_verify",
     "audit_recent",
-    "audit_hash_session"
+    "audit_hash_session",
+    "govern_check_commitment",
+    "govern_oracle_verify",
+    "govern_run_swarm_round",
+    "meta_analyze_trail",
+    "meta_list_proposals",
+    "meta_apply_amendment",
+    "meta_reject_proposal",
+    "meta_constitution_status",
+    "meta_rollback_amendment"
   ],
-  "categories": ["governance", "enterprise", "security", "audit"],
+  "categories": [
+    "governance",
+    "security",
+    "audit"
+  ],
   "license": "Proprietary",
   "contact": "contact@burnmydays.com"
 }

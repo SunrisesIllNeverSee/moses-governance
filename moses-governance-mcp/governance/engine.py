@@ -472,7 +472,7 @@ def check_action_permitted(
             return {
                 "permitted": False,
                 "reason": "SCOUT posture prohibits state-changing operations",
-                "triggered_rules": [f"SCOUT: read-only — detected: {', '.join(state_changing)}"],
+                "triggered_rules": [f"SCOUT: read-only — detected: {', '.join(sorted(state_changing))}"],
                 "conditions": ["Switch to DEFENSE or OFFENSE posture to enable execution"],
             }
 
