@@ -191,6 +191,20 @@ class PreExecuteHook(unittest.TestCase):
             self.assertFalse(ptu._tool_action(tool, {})[0], tool)
         self.assertFalse(ptu._tool_action("Bash", {"command": 'python3 "${CLAUDE_PLUGIN_ROOT}/scripts/governance.py" vault_list'})[0])
 
+    def test_install_path_words_do_not_trigger_mode_rules(self):
+        # The action text must not carry the install location: a plugin folder
+        # named like "private" or "send" would otherwise trip keyword rules.
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("ptu_path", REPO / "scripts" / "pre_tool_use.py")
+        ptu = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = ptu
+        spec.loader.exec_module(ptu)
+        ptu.ROOT = Path("/private/send/delete/moses-governance")
+        _, action = ptu._tool_action(
+            "Bash", {"command": 'python3 "${CLAUDE_PLUGIN_ROOT}/scripts/vault.py" load --name d --content x'})
+        for word in ("private", "send", "delete"):
+            self.assertNotIn(word, action)
+
     def test_audit_archive_cli_and_count_alias(self):
         ledger = self.tmp / "ledger.jsonl"
         ledger.write_text('{"id":0}\n')
