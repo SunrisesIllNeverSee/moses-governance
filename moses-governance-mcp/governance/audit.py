@@ -390,6 +390,9 @@ def _archive_locked(path: Path, integrity: dict, *, label: str, action: str) -> 
 
 
 def default_ledger_path() -> Path:
+    data_dir = os.environ.get("MOSES_GOVERNANCE_DATA_DIR")
+    if data_dir:  # wins over MOSES_GOVERNANCE_AUDIT_FILE; see store.default_state_path
+        return Path(os.path.expandvars(data_dir)).expanduser().resolve() / "audit_ledger.jsonl"
     configured = os.environ.get("MOSES_GOVERNANCE_AUDIT_FILE")
     if configured:
         return Path(os.path.expandvars(configured)).expanduser().resolve()

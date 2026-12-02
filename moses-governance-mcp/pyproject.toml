@@ -25,5 +25,5 @@ dependencies = [
 moses-governance = "server:main"
 
 [project.urls]
-Homepage = "https://mos2es.io"
-Repository = "https://github.com/SunrisesIllNeverSee/moses-governance-mcp"
+Homepage = "https://mos2es.com"
+Repository = "https://github.com/SunrisesIllNeverSee/moses-governance"

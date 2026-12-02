@@ -80,7 +80,26 @@ def digest_json(value: Any) -> str:
     return hashlib.sha256(canonical_json(value).encode("utf-8")).hexdigest()
 
 
+_SEED_FILES = ("constitution.json", "core_principles.json", "amendments.jsonl")
+
+
 def default_state_path() -> Path:
+    # MOSES_GOVERNANCE_DATA_DIR takes precedence over MOSES_GOVERNANCE_STATE_FILE
+    # (and over MOSES_GOVERNANCE_AUDIT_FILE in audit.default_ledger_path), so an
+    # isolated run cannot be redirected to a real store by a stray variable.
+    data_dir = os.environ.get("MOSES_GOVERNANCE_DATA_DIR")
+    if data_dir:
+        # Isolated data dir (state, ledger, proposals all live inside it). Seed it
+        # with the packaged constitution files if absent; never touches the repo's data/.
+        root = Path(os.path.expandvars(data_dir)).expanduser().resolve()
+        root.mkdir(parents=True, exist_ok=True)
+        packaged = Path(__file__).resolve().parent.parent / "data"
+        if root != packaged.resolve():
+            for name in _SEED_FILES:
+                src, dst = packaged / name, root / name
+                if src.is_file() and not dst.exists():
+                    shutil.copy2(src, dst)
+        return root / "governance_state.json"
     configured = os.environ.get("MOSES_GOVERNANCE_STATE_FILE")
     if configured:
         return Path(os.path.expandvars(configured)).expanduser().resolve()

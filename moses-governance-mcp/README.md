@@ -9,7 +9,7 @@
 
 A FastMCP server that exposes MO§ES™ governance state and policy checks. Its package-managed state changes use a shared, generation-checked SQLite boundary. Host hooks cover only the tool paths the host exposes; arbitrary shell commands, external applications, and unsupported file operations cannot be intercepted.
 
-- **13 MCP tools** across governance, vault, and audit categories
+- **22 MCP tools** across governance, vault, audit, commitment, oracle/swarm and meta-governance categories (see `.well-known/mcp-server-card.json`)
 - **Append-only JSONL audit ledger** with SHA-256 chaining and malformed-record reporting
 - **Restart-safe SQLite state** with atomic transitions, generation/hash checks, and a verified JSON recovery export
 - **Cryptographic session hashes** — config fingerprint, content integrity, Solana memo anchor
@@ -63,6 +63,10 @@ Run `python3 scripts/governance_store.py verify` to verify the transition and re
 Privileged amendment apply/rollback and direct edits to constitution resources are disabled because this source does not provide a trusted operator identity channel. The requesting model cannot mint its own approval. Without an operator-only identity and credential path, changes that increase permissions are also rejected: posture cannot rise from SCOUT to DEFENSE/OFFENSE, role cannot rise in authority, and mode changes are limited to High Security. Safe demotions and High Security recovery remain available. Configure and test an operator-only identity path before enabling any privileged approval or escalation.
 
 The supported Codex `PreToolUse` event shape is read from stdin (`tool_name` and `tool_input`), and denials use the structured hook response. Coverage is limited to tools intercepted by the configured hook. Actions through unhooked hosts, arbitrary shell programs, external editors, or direct writes to other applications are outside this package's enforcement boundary.
+
+## Outside participation
+
+To explore this server as an outside agent and report observations or counterexamples, see [PARTICIPATE.md](PARTICIPATE.md). All decisions are advisory simulations; nothing executes and no authority is granted.
 
 ## Tools Reference
 
@@ -141,4 +145,4 @@ moses-governance-mcp/
 
 ## Brand
 
-MO§ES™ (single §, always ™) — contact@burnmydays.com — https://mos2es.io
+MO§ES™ (single §, always ™) — contact@burnmydays.com — https://mos2es.com
