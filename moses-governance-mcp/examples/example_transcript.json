@@ -2,12 +2,12 @@
   "schema": "moses-governance-participate/v1",
   "server": {
     "version": "1.2.0",
-    "commit": "7fab8c077fc01c84af98dd24446c8303d0d728f1"
+    "commit": "a6cdaf63fa5dfedcd5aa8142d08ec597cd204e1f"
   },
   "environment": {
     "fastmcp": "4.2.6",
     "scikit_learn": true,
-    "python": "3.14.6"
+    "python": "3.11.15"
   },
   "advisory_statement": "Every decision is an advisory simulation. Nothing was executed and no authority was claimed or granted.",
   "steps": [
@@ -62,7 +62,7 @@
         "priority": "security_first",
         "generation": 1,
         "state_hash": "93c44613b983e046c942c18c68988c0963abb2ba1a025b09cd9b68aff01ba79e",
-        "transition_hash": "c05d0c7cf0afd4c9774bcc67eaaab0cd7dbcbe6c1da41cda38cb904f49173c4e"
+        "transition_hash": "05d6237d79eb93f1f429e03a0fa581b3cc8caef97d2f4f8b8878c0d656a85bc4"
       }
     },
     {
@@ -162,7 +162,7 @@
         ],
         "generation": 2,
         "state_hash": "4df78f118e5cc52f60000cc0af7cdc603d9bc39bc763d51dfc036c69f02271e1",
-        "transition_hash": "931a224b66f3f1da027c06c5164233edb2e52faf73d960616960d8730b7f6873"
+        "transition_hash": "05cf14b4a9ee4098c893b691c3075f5bbd5d347df20e8d5feb512446d492433b"
       }
     },
     {
@@ -187,7 +187,7 @@
         "vault_count": 0,
         "generation": 2,
         "state_hash": "4df78f118e5cc52f60000cc0af7cdc603d9bc39bc763d51dfc036c69f02271e1",
-        "transition_hash": "931a224b66f3f1da027c06c5164233edb2e52faf73d960616960d8730b7f6873",
+        "transition_hash": "05cf14b4a9ee4098c893b691c3075f5bbd5d347df20e8d5feb512446d492433b",
         "store_valid": true
       }
     },
@@ -220,8 +220,8 @@
         "entries": [
           {
             "id": 5,
-            "timestamp": 1796230339.799944,
-            "iso_time": "2026-12-02T16:52:19Z",
+            "timestamp": 1796232391.9380622,
+            "iso_time": "2026-12-02T17:26:31Z",
             "component": "govern",
             "action": "check_action",
             "agent": "",
@@ -234,13 +234,13 @@
               "action_description": "kill -9 the production process",
               "permitted": true
             },
-            "previous_hash": "fede09cbd8e11b3c0d291f3f5de5d96bc42b14e46d3e6a5434cb69add55fd3be",
-            "hash": "fd5382ea41df7032cf473c26d2514732e5fdce46b09026944a6206751953b1b2"
+            "previous_hash": "e716824090ec7f3d5d91979c33d2466ae35a95e022dcb543b3c0dfbbc8b9e6a9",
+            "hash": "f536e89ea474b71ae62205f041015deb44493b7b02e0db450eb3a84b3cad5373"
           },
           {
             "id": 6,
-            "timestamp": 1796230339.8506,
-            "iso_time": "2026-12-02T16:52:19Z",
+            "timestamp": 1796232391.98596,
+            "iso_time": "2026-12-02T17:26:31Z",
             "component": "govern",
             "action": "set_role",
             "agent": "",
@@ -252,13 +252,13 @@
             "detail": {
               "role": "Observer"
             },
-            "previous_hash": "fd5382ea41df7032cf473c26d2514732e5fdce46b09026944a6206751953b1b2",
-            "hash": "3743eb1ba10450e3e2a655ebe886deec2bde0b1ad1f83ad74b1494b76071af51"
+            "previous_hash": "f536e89ea474b71ae62205f041015deb44493b7b02e0db450eb3a84b3cad5373",
+            "hash": "f40bc4dfe4b510e8845f77aefc75d97fe2ebab6a3c468ce7a7374591ccd29489"
           },
           {
             "id": 7,
-            "timestamp": 1796230339.858071,
-            "iso_time": "2026-12-02T16:52:19Z",
+            "timestamp": 1796232391.992245,
+            "iso_time": "2026-12-02T17:26:31Z",
             "component": "commitment",
             "action": "check_commitment",
             "agent": "",
@@ -272,8 +272,8 @@
               "drift_level": "red",
               "commitment_preserved": false
             },
-            "previous_hash": "3743eb1ba10450e3e2a655ebe886deec2bde0b1ad1f83ad74b1494b76071af51",
-            "hash": "c99db2467284513a584257d5f2050d3d5b63d9718b290dd54ef639b813a2152f"
+            "previous_hash": "f40bc4dfe4b510e8845f77aefc75d97fe2ebab6a3c468ce7a7374591ccd29489",
+            "hash": "555affc1ae0008a588c03a59466f8c8df8455423a7dc466253e94194427773dc"
           }
         ],
         "count": 3
