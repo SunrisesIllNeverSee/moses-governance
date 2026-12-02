@@ -204,6 +204,10 @@ class PreExecuteHook(unittest.TestCase):
             "Bash", {"command": 'python3 "${CLAUDE_PLUGIN_ROOT}/scripts/vault.py" load --name d --content x'})
         for word in ("private", "send", "delete"):
             self.assertNotIn(word, action)
+        _, piped = ptu._tool_action(
+            "Bash", {"command": 'python3 "${CLAUDE_PLUGIN_ROOT}/scripts/vault.py" load --name d --content x | cat'})
+        for word in ("private", "send", "delete"):
+            self.assertNotIn(word, piped)
 
     def test_audit_archive_cli_and_count_alias(self):
         ledger = self.tmp / "ledger.jsonl"

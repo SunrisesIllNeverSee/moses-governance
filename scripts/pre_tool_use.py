@@ -199,8 +199,12 @@ def _tool_action(tool_name: str, tool_input: dict) -> tuple[bool, str]:
         command = (command.replace("${CLAUDE_PLUGIN_ROOT}", root)
                           .replace("$CLAUDE_PLUGIN_ROOT", root)
                           .replace("\\\n", " "))
+        # Classify by what the command does, not by where the plugin is installed:
+        # an install path such as /private/tmp/... or ~/send/... must not trip the
+        # keyword rules (e.g. "private" -> sensitive data), so show the variable form.
+        shown = command.replace(root, "${CLAUDE_PLUGIN_ROOT}")
         if re.search(r"[;|&<>`$\n]", command):
-            return True, f"write/update governance state via shell action: {command}"
+            return True, f"write/update governance state via shell action: {shown}"
         try:
             words = shlex.split(command)
         except ValueError:
@@ -242,10 +246,7 @@ def _tool_action(tool_name: str, tool_input: dict) -> tuple[bool, str]:
         if (_own_script(words, "governance.py", {"vault_list", "list_modes", "translate_mode"}) or
                 _own_script(words, "vault.py", {"list"})) and not _flag_used(words, ("--state",)):
             return False, ""
-        # Classify by what the command does, not by where the plugin is installed:
-        # an install path such as /private/tmp/... or ~/send/... must not trip the
-        # keyword rules (e.g. "private" -> sensitive data), so show the variable form.
-        return True, f"write/update governance state via shell action: {command.replace(root, '${CLAUDE_PLUGIN_ROOT}')}"
+        return True, f"write/update governance state via shell action: {shown}"
     if _is_file_tool(name):
         # Judge file tools by what they do, not by the words in the file: content
         # such as "requests.get(url)" must not trip keyword rules.
