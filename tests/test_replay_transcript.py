@@ -130,3 +130,26 @@ def test_data_dir_wins_over_state_and_audit_file(tmp_path):
     assert state == (d / "governance_state.json").resolve()
     assert ledger == (d / "audit_ledger.jsonl").resolve()
     assert not (tmp_path / "real").exists()
+
+
+@pytest.mark.parametrize("tool", [
+    "govern_oracle_verify", "govern_run_swarm_round", "vault_load", "vault_clear",
+    "audit_log", "meta_apply_amendment", "meta_reject_proposal", "not_a_tool",
+])
+def test_out_of_scope_tools_are_refused_before_running(tmp_path, tool):
+    t = json.loads(EXAMPLE.read_text())
+    t["steps"].append({"tool": tool, "args": {}, "output": {}})
+    bad = tmp_path / "out_of_scope.json"
+    bad.write_text(json.dumps(t))
+    res = _run("replay", str(bad), "--allow-commit-mismatch")
+    assert res.returncode == 2, res.stdout + res.stderr
+    assert "refusing to run out-of-scope tools" in res.stderr
+    assert "steps match" not in res.stdout  # nothing was executed
+
+
+def test_record_refuses_out_of_scope_tools(tmp_path):
+    calls = tmp_path / "calls.json"
+    calls.write_text(json.dumps({"steps": [{"tool": "govern_oracle_verify", "args": {}}]}))
+    res = _run("record", str(calls))
+    assert res.returncode == 2
+    assert "refusing to run out-of-scope tools" in res.stderr

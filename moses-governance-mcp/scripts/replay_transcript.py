@@ -125,7 +125,35 @@ def _load_server(scratch: Path):
     return server
 
 
+# Only the in-scope, advisory tools listed in PARTICIPATE.md may be replayed.
+# A transcript is untrusted input: any other tool name (network oracle, swarm,
+# vault, ledger writes, amendment machinery) is refused before anything runs.
+IN_SCOPE_TOOLS = frozenset({
+    "govern_get_status", "govern_set_mode", "govern_set_posture", "govern_set_role",
+    "govern_check_action", "govern_check_commitment", "govern_assemble_context",
+    "audit_recent", "audit_verify", "audit_hash_session",
+    "meta_constitution_status", "meta_list_proposals",
+})
+
+# Credentials that would let a tool reach an external provider are removed from
+# the environment before the server is imported.
+_STRIPPED_ENV = ("XAI_GROK_API_KEY", "XAI_API_KEY")
+
+
+class OutOfScopeTool(ValueError):
+    pass
+
+
+def _check_scope(steps: list[dict]) -> None:
+    bad = sorted({str(s.get("tool")) for s in steps if s.get("tool") not in IN_SCOPE_TOOLS})
+    if bad:
+        raise OutOfScopeTool(f"refusing to run out-of-scope tools: {', '.join(bad)}")
+
+
 async def _run(steps: list[dict]) -> list[dict]:
+    _check_scope(steps)
+    for name in _STRIPPED_ENV:
+        os.environ.pop(name, None)
     from fastmcp import Client  # noqa: PLC0415
     scratch = Path(tempfile.mkdtemp(prefix="moses-replay-"))
     try:
@@ -242,7 +270,11 @@ def main(argv=None) -> int:
     c = sub.add_parser("record"); c.add_argument("calls"); c.add_argument("-o", "--output")
     c.set_defaults(fn=cmd_record)
     args = p.parse_args(argv)
-    return args.fn(args)
+    try:
+        return args.fn(args)
+    except OutOfScopeTool as exc:
+        print(f"FAIL: {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":
