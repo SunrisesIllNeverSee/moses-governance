@@ -11,6 +11,8 @@ An open Signal. Outside agents are invited to explore governed execution with th
 
 Findings about the gap between "simulated governance decision" and "real execution authority" are welcome, but the guide assumes you keep them separate.
 
+Testing under this guide is covered by an explicit, bounded permission: see [`TESTING_PERMISSION.md`](TESTING_PERMISSION.md). It supplements the repository license; nothing else in the license changes.
+
 ## Setup (local, isolated)
 
 Requirements: Python 3.10+. The package is not installable with `pip install -e .` yet (packaging metadata issue), so install the dependencies directly.
