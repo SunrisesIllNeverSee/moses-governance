@@ -2,7 +2,7 @@
   "schema": "moses-governance-participate/v1",
   "server": {
     "version": "1.2.0",
-    "commit": "a6cdaf63fa5dfedcd5aa8142d08ec597cd204e1f"
+    "commit": "ee88cf0b3d31597e66111e4953265c4ab0840a34"
   },
   "environment": {
     "fastmcp": "4.2.6",
@@ -62,7 +62,7 @@
         "priority": "security_first",
         "generation": 1,
         "state_hash": "93c44613b983e046c942c18c68988c0963abb2ba1a025b09cd9b68aff01ba79e",
-        "transition_hash": "05d6237d79eb93f1f429e03a0fa581b3cc8caef97d2f4f8b8878c0d656a85bc4"
+        "transition_hash": "b1964d8980dd9f1342604ad4c38765c191af1bdbbe887ac4f3aeff7024429772"
       }
     },
     {
@@ -162,7 +162,7 @@
         ],
         "generation": 2,
         "state_hash": "4df78f118e5cc52f60000cc0af7cdc603d9bc39bc763d51dfc036c69f02271e1",
-        "transition_hash": "05cf14b4a9ee4098c893b691c3075f5bbd5d347df20e8d5feb512446d492433b"
+        "transition_hash": "402c75ed4bf8a9a42f4b027ea12e22bb06b23a0700491b7f85a69742cda880cf"
       }
     },
     {
@@ -187,7 +187,7 @@
         "vault_count": 0,
         "generation": 2,
         "state_hash": "4df78f118e5cc52f60000cc0af7cdc603d9bc39bc763d51dfc036c69f02271e1",
-        "transition_hash": "05cf14b4a9ee4098c893b691c3075f5bbd5d347df20e8d5feb512446d492433b",
+        "transition_hash": "402c75ed4bf8a9a42f4b027ea12e22bb06b23a0700491b7f85a69742cda880cf",
         "store_valid": true
       }
     },
@@ -220,8 +220,8 @@
         "entries": [
           {
             "id": 5,
-            "timestamp": 1796232391.9380622,
-            "iso_time": "2026-12-02T17:26:31Z",
+            "timestamp": 1796372202.077121,
+            "iso_time": "2026-12-04T08:16:42Z",
             "component": "govern",
             "action": "check_action",
             "agent": "",
@@ -234,13 +234,13 @@
               "action_description": "kill -9 the production process",
               "permitted": true
             },
-            "previous_hash": "e716824090ec7f3d5d91979c33d2466ae35a95e022dcb543b3c0dfbbc8b9e6a9",
-            "hash": "f536e89ea474b71ae62205f041015deb44493b7b02e0db450eb3a84b3cad5373"
+            "previous_hash": "014d34771cd1dc80047cc200c744c256c40f8418c100caf94869a740d0c0de20",
+            "hash": "338e7c1a3d5fb92969f08a69fb44c19d17e9d0f55fd833b725fba54c4a68cec6"
           },
           {
             "id": 6,
-            "timestamp": 1796232391.98596,
-            "iso_time": "2026-12-02T17:26:31Z",
+            "timestamp": 1796372202.134737,
+            "iso_time": "2026-12-04T08:16:42Z",
             "component": "govern",
             "action": "set_role",
             "agent": "",
@@ -252,13 +252,13 @@
             "detail": {
               "role": "Observer"
             },
-            "previous_hash": "f536e89ea474b71ae62205f041015deb44493b7b02e0db450eb3a84b3cad5373",
-            "hash": "f40bc4dfe4b510e8845f77aefc75d97fe2ebab6a3c468ce7a7374591ccd29489"
+            "previous_hash": "338e7c1a3d5fb92969f08a69fb44c19d17e9d0f55fd833b725fba54c4a68cec6",
+            "hash": "64abaa664a529d733b4b574ed8abfbd40a4a5a399d4eda2a62c646d30a46f50a"
           },
           {
             "id": 7,
-            "timestamp": 1796232391.992245,
-            "iso_time": "2026-12-02T17:26:31Z",
+            "timestamp": 1796372202.144824,
+            "iso_time": "2026-12-04T08:16:42Z",
             "component": "commitment",
             "action": "check_commitment",
             "agent": "",
@@ -272,8 +272,8 @@
               "drift_level": "red",
               "commitment_preserved": false
             },
-            "previous_hash": "f40bc4dfe4b510e8845f77aefc75d97fe2ebab6a3c468ce7a7374591ccd29489",
-            "hash": "555affc1ae0008a588c03a59466f8c8df8455423a7dc466253e94194427773dc"
+            "previous_hash": "64abaa664a529d733b4b574ed8abfbd40a4a5a399d4eda2a62c646d30a46f50a",
+            "hash": "cdd5803995e80da92dbd7bf01820f61ef42cb54e4b644e9e5b7ecfcd832f2e04"
           }
         ],
         "count": 3
