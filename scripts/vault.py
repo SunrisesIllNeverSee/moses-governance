@@ -13,7 +13,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "moses-governance-mcp"))
-from governance.store import GovernanceStore, GovernanceStoreError, default_state_path, read_vault_file
+from governance.store import GovernanceStore, GovernanceStoreError, default_state_path, read_vault_file, require_vault_content
 
 DEFAULT_STATE = str(default_state_path())
 
@@ -50,13 +50,14 @@ def _transition(state_path: str, operation: str, docs: list[dict], expected_gene
 
 def load_document(name: str, category: str = "general", content: str = "", file_path: str | None = None, state_path: str = DEFAULT_STATE, expected_generation: int | None = None, expected_hash: str | None = None) -> dict:
     """Load a document into the active vault."""
-    s = _load_state(state_path)
-    if "vault_documents" not in s:
-        s["vault_documents"] = []
-
     # Read from file if provided
     if file_path is not None:
         content = read_vault_file(file_path)
+    require_vault_content(content)
+
+    s = _load_state(state_path)
+    if "vault_documents" not in s:
+        s["vault_documents"] = []
 
     # Remove existing with same name, then add
     s["vault_documents"] = [d for d in s["vault_documents"] if d.get("name") != name]

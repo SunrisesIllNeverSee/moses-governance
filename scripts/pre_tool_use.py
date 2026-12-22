@@ -77,6 +77,54 @@ def _one_line(command: str, root: str) -> str:
 # mode's existing rules for destructive actions apply to it.
 _CLEARS_VAULT = " (clear all vault documents)"
 _VAULT_CLEAR_COMMAND = re.compile(r"""\bvault\.py["']?\s+["']?clear\b""")
+_VAULT_OTHER_SUBCOMMANDS = {"load", "unload", "list", "context", "categories", "-h", "--help"}
+
+
+def _shell_words(text: str) -> list[str]:
+    """Words and operators, with quotes and backslashes removed as bash would."""
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    return list(lexer)
+
+
+def _is_operator(word: str, characters: str = "();<>|&") -> bool:
+    return bool(word) and all(c in characters for c in word)
+
+
+def _clears_vault(command: str) -> bool:
+    """Whether a shell command may run `vault.py clear`. Detection only: it decides
+    what to ask about, never what is allowed. In doubt it says yes."""
+    joined = command.replace("\\\n", "")
+    try:
+        words = _shell_words(joined)
+    except ValueError:
+        return "vault.py" in re.sub(r"""["'\\]""", "", joined).lower()
+    # One plain load: its text and path are data, whatever they mention.
+    if (len(words) > 2 and words[0] in {"python", "python3"} and os.path.basename(words[1]) == "vault.py"
+            and words[2] == "load" and not re.search(r"[$`\n\r]", joined)
+            and not any(_is_operator(w) for w in words)):
+        return False
+    if _VAULT_CLEAR_COMMAND.search(command) or _VAULT_CLEAR_COMMAND.search(joined):
+        return True
+    for index, word in enumerate(words):
+        # A command inside a string, as in bash -c "..." or eval "...".
+        before = words[index - 1] if index else ""
+        if (before == "eval" or re.fullmatch(r"-[A-Za-z]*c", before)) and word != command and _clears_vault(word):
+            return True
+        lowered = word.lower()  # the file system may ignore case
+        if re.search(r"vault\.py[$`]", lowered):
+            return True
+        if os.path.basename(lowered) != "vault.py":
+            continue
+        following = next((w for w in words[index + 1:] if w != "--"), None)
+        # Nothing, or the end of this command: vault.py only prints its help,
+        # unless xargs supplies the arguments.
+        if (following is None or _is_operator(following, "();|&")) and "xargs" not in words:
+            continue
+        if following not in _VAULT_OTHER_SUBCOMMANDS:
+            return True
+    return False
 
 _ASK_LOOSEN = "__ask_operator_loosen__"
 _ASK_ARCHIVE = "__ask_operator_archive__"
@@ -266,7 +314,7 @@ def _tool_action(tool_name: str, tool_input: dict) -> tuple[bool, str]:
         # an install path such as /private/tmp/... or ~/send/... must not trip the
         # keyword rules (e.g. "private" -> sensitive data), so show the variable form.
         shown = command.replace(root, "${CLAUDE_PLUGIN_ROOT}")
-        if _VAULT_CLEAR_COMMAND.search(command):
+        if _clears_vault(command):
             shown += _CLEARS_VAULT
         if re.search(r"[;|&<>`$\n]", command):
             return True, f"write/update governance state via shell action: {shown}"

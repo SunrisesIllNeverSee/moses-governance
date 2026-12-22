@@ -10,10 +10,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versio
 - Vault changes work again: load through the MCP tool `vault_load`, `governance.py vault_load` and `vault.py load`; unload through `governance.py vault_unload` and `vault.py unload`; clear through the MCP tool `vault_clear` and `vault.py clear`. Each was refused with "Operation ... is resource-only." Vault operations can change only the vault documents: never mode, posture or role. SCOUT still refuses them.
 - A vault change on a fresh install is refused without creating a store, so it no longer switches on the SCOUT default before `/govern`.
 - `--file` with an empty path or one that cannot be read is an error. It used to store an empty document.
+- A load with no text is refused: neither a file nor content, blank content, or an empty file, through the command-line scripts and the MCP tool `vault_load`. It used to store an empty document, replacing one of the same name.
 - `vault.py unload` of an unknown name exits 1.
 - The command-line scripts report a refused or stale vault change as `{"error": ...}` instead of a traceback.
 - The hook no longer refuses the `/vault load` command as written over several lines. A backslash-newline now joins only a following `--option`, and nothing is joined in a command containing `#`, so it can no longer hide a second command.
-- Clearing the vault, through `vault.py clear` or `vault_clear`, now asks for confirmation wherever the mode already requires it for destructive actions.
+- Clearing the vault, through `vault.py clear` or `vault_clear`, now asks for confirmation wherever the mode already requires it for destructive actions. The hook reads the command as words, so quoting, a backslash, `--` or a continued line do not skip the question; it also asks when it cannot tell which `vault.py` subcommand will run.
 - `/vault` describes what works: a load needs a file or text, `clear` is documented, and loaded documents reach the model through `govern_assemble_context`, not through every prompt.
 
 ## [1.2.3] - 2026-12-22

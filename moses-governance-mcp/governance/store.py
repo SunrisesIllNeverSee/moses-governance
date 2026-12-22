@@ -149,6 +149,13 @@ def read_vault_file(path: str) -> str:
         raise GovernanceStoreError(f"Cannot read vault document {path}: {exc}") from exc
 
 
+def require_vault_content(content: str | None) -> str:
+    """A vault document with no text would silently replace one of the same name."""
+    if not (content or "").strip():
+        raise GovernanceStoreError("A vault document needs text: give a file or content that is not empty.")
+    return content
+
+
 class GovernanceStore:
     """One transactional store shared by MCP, hooks, and supported CLIs."""
 

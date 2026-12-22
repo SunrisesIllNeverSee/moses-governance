@@ -436,3 +436,104 @@ def test_hook_never_allows_what_bash_runs_as_more_than_one_command(tmp_path):
                         hidden.append(command)
     assert not hidden, f"{len(hidden)} allowed, e.g. {hidden[:5]!r}"
     assert allowed > 50  # honest continuations are still recognised
+
+
+# ── Every spelling of a clear asks ────────────────────────────
+
+@pytest.mark.parametrize("tail", (
+    "vault.py \\\n  clear", "vault.py cle\\\nar", "vault.py -- clear", "vault.py -- -- clear",
+    "vault.py cle''ar", "vault.py c\\lear", 'vault.py "cl"ear', "VAULT.py clear", "vault.py $'clear'",
+    "vault.py $SUB", "vault.py {clear,}", "vault.py cle*", "vault.py >log clear", "vault.py 2>&1 clear",
+    "vault.py 'clear", "vault.py${IFS}clear",
+))
+def test_every_spelling_of_a_clear_asks(vault, tail):
+    vault.turn_on("DEFENSE", "High Security")
+    command = f"python3 scripts/{tail} --expected-generation 0 --expected-hash x"
+    assert vault.hook("Bash", {"command": command})[0] == "ask", command
+
+
+@pytest.mark.parametrize("inner", ("-- clear", "cle''ar"))
+@pytest.mark.parametrize("wrapper", ("bash -c", "sh -lc", "eval"))
+def test_a_clear_inside_another_shell_is_noticed(vault, wrapper, inner):
+    from scripts.pre_tool_use import _clears_vault
+    assert _clears_vault(f"{wrapper} {shlex.quote(f'python3 {ROOT}/scripts/vault.py {inner}')}")
+
+
+@pytest.mark.parametrize("command", (
+    'python3 "{script}" load n --content "Plain."', 'python3 "{script}" \\\n  load n --content "Plain."',
+    'python3 "{script}" load n --content "Never run vault.py clear."',
+    'python3 "{script}" load n --file "/tmp/about vault.py clear.md"',
+    'python3 "{script}" -- unload n', 'python3 "{script}" list', 'python3 "{script}" list > out.txt',
+    'python3 "{script}" context', 'python3 "{script}" categories', 'python3 "{script}" --help',
+    'python3 "{script}" -h', 'python3 "{script}"', 'python3 "{script}"; echo done',
+    'cat "{script}"', 'cat "{script}" notes.txt', 'head "{script}" notes.txt',
+))
+def test_other_vault_commands_are_not_treated_as_a_clear(command):
+    from scripts.pre_tool_use import _tool_action
+    action = _tool_action("Bash", {"command": command.format(script=ROOT / "scripts" / "vault.py")})[1]
+    assert "(clear all vault documents)" not in action, action
+
+
+@pytest.mark.parametrize("tail", (
+    'load n --content "$(python3 {script} clear)"', 'load n --content x; python3 {script} -- clear',
+    'load n --content x\npython3 {script} -- clear',
+))
+def test_a_load_does_not_hide_a_clear(tail):
+    from scripts.pre_tool_use import _clears_vault
+    script = ROOT / "scripts" / "vault.py"
+    assert _clears_vault(f"python3 {script} " + tail.replace("{script}", str(script)))
+
+
+def test_arguments_from_xargs_are_treated_as_a_clear():
+    from scripts.pre_tool_use import _clears_vault
+    assert _clears_vault(f"echo clear | xargs python3 {ROOT / 'scripts' / 'vault.py'}")
+
+
+# ── A load needs text ─────────────────────────────────────────
+
+LOADERS = ("scripts/governance.py", "scripts/vault.py", "moses-governance-mcp/governance/engine.py")
+NO_TEXT = (None, ("--content", ""), ("--content", "  \n\t"), ("--file", "{empty}"), ("--file", "{blank}"))
+
+
+def empty_files(vault):
+    files = {"empty": vault.tmp / "empty.md", "blank": vault.tmp / "blank.md"}
+    files["empty"].write_text("", encoding="utf-8")
+    files["blank"].write_text(" \n\n", encoding="utf-8")
+    return files
+
+
+@pytest.mark.parametrize("source", NO_TEXT)
+@pytest.mark.parametrize("script", LOADERS)
+def test_cli_refuses_a_load_with_no_text(vault, script, source):
+    load = "load" if script.endswith("vault.py") else "vault_load"
+    arguments = [part.format(**empty_files(vault)) for part in source or ()]
+    state = ["--state", str(vault.state_file)]
+
+    def attempt(generation, digest):
+        out = vault.run(str(ROOT / script), load, "doc", *arguments, *state,
+                        "--expected-generation", generation, "--expected-hash", digest)
+        assert out.returncode == 1, out.stdout + out.stderr
+        assert "needs text" in json.loads(out.stdout)["error"]
+
+    attempt("0", "0" * 64)
+    assert not vault.created
+    vault.turn_on()
+    commit(vault, "vault.load", updates={"vault_documents": [DOC]})
+    before = vault.store.read()
+    attempt(*vault.expected()[1::2])
+    assert vault.store.read() == before
+
+
+@pytest.mark.parametrize("content", ("", " \n\t"))
+def test_mcp_refuses_a_load_with_no_text(vault, content):
+    call = ("vault_load", {"name": "doc", "content": content, "expected_generation": 0,
+                           "expected_hash": "0" * 64})
+    (failed, text), = vault.mcp([call])
+    assert failed and "needs text" in text
+    assert not vault.created
+    vault.turn_on()
+    commit(vault, "vault.load", updates={"vault_documents": [DOC]})
+    before = vault.store.read()
+    (failed, text), = vault.mcp([("vault_load", {**call[1], "expected_generation": "current"})])
+    assert failed and "needs text" in text
+    assert vault.store.read() == before

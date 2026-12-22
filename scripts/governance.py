@@ -14,7 +14,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "moses-governance-mcp"))
-from governance.store import GovernanceStore, GovernanceStoreError, default_state_path, read_vault_file
+from governance.store import GovernanceStore, GovernanceStoreError, default_state_path, read_vault_file, require_vault_content
 
 
 # ── Governance Modes ──────────────────────────────────────────
@@ -628,13 +628,13 @@ if __name__ == "__main__":
     elif args.command == "vault_load":
         try:
             import os as _os
+            # Read content from file if --file provided, else use --content
+            content = require_vault_content(read_vault_file(args.file) if args.file is not None else args.content)
             store = GovernanceStore(_os.path.expandvars(args.state) if args.state else default_state_path())
             snapshot = store.read()
             s = snapshot.state
             if "vault_documents" not in s:
                 s["vault_documents"] = []
-            # Read content from file if --file provided, else use --content
-            content = read_vault_file(args.file) if args.file is not None else args.content
             # Remove existing entry with same name before adding
             s["vault_documents"] = [d for d in s["vault_documents"] if d.get("name") != args.name]
             s["vault_documents"].append({"name": args.name, "category": args.category, "content": content})
