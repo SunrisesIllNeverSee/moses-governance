@@ -40,6 +40,14 @@ SHIPPED_STATE_SHA256 = frozenset({
 })
 
 
+# Audit ledgers that early releases shipped inside the repository.
+SHIPPED_LEDGER_SHA256 = frozenset({
+    "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b",
+    "364671d64cdd8c0b2b83c157d36da534d410dd3e978840d59aaa1d2aa987fe99",
+    "5e6d446c932e4f6eee4eb26a328d3c531223d2383257da77f17d9bf6bfd74348",
+})
+
+
 def plugin_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
@@ -418,3 +426,104 @@ def _migrate(home: Path, state: Path) -> None:
         (home / NOTICE_NAME).write_text(notice + "\n", encoding="utf-8")
         (home / _BLOCKED).unlink(missing_ok=True)
         print(notice, file=sys.stderr)
+
+
+# -- the second ledger of a custom state file ---------------------------------
+
+def _earlier_ledgers(state: Path) -> list[Path]:
+    """Ledgers inside this install, installs recorded as active and sibling versions."""
+    roots = [plugin_root(), *(path.parents[2] for path in _records(state)), *_sibling_roots()]
+    return list(dict.fromkeys(of(root).with_name("audit_ledger.jsonl")
+                              for root in roots for of in (_mcp_state, _legacy_state)))
+
+
+def _has_entries(ledger: Path) -> bool:
+    try:
+        raw = ledger.read_bytes().replace(b"\r\n", b"\n")
+    except FileNotFoundError:
+        return ledger.is_symlink()  # a broken link is a problem to report
+    except OSError:
+        return True
+    return bool(raw.strip()) and hashlib.sha256(raw).hexdigest() not in SHIPPED_LEDGER_SHA256
+
+
+def _read_locked(ledger: Path) -> bytes | None:
+    from .audit import _ledger_lock
+
+    try:
+        if not ledger.with_suffix(ledger.suffix + ".lock").exists():
+            return ledger.read_bytes()
+        with _ledger_lock(ledger) as lock:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            return ledger.read_bytes()
+    except OSError:
+        return None
+
+
+def _write_new(target: Path, data: bytes) -> None:
+    """Create ``target`` whole or not at all; an existing file is never replaced."""
+    handle, partial = tempfile.mkstemp(prefix=".copying-", dir=target.parent)
+    try:
+        with os.fdopen(handle, "wb") as out:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+        os.link(partial, target)
+    finally:
+        os.unlink(partial)
+    if target.read_bytes() != data:
+        raise OSError(f"{target.name} did not copy intact")
+
+
+def adopt_earlier_ledgers(state: Path, ledger: Path) -> None:
+    """In 1.2.2 a custom state file had two audit ledgers: the MCP server's
+    beside it (still the active one) and the hooks' and command-line scripts'
+    inside the plugin. Bring the second along, once per source: as the active
+    ledger if there is none, otherwise as a preserved file beside it. A copy that
+    fails verification blocks until the operator uses the archive command.
+    Originals are never changed."""
+    from .audit import AuditLedger, _ledger_lock, earlier_record, prepare_ledger, save_earlier_record
+
+    def waiting() -> list[Path]:
+        done = set(earlier_record(ledger)["sources"])
+        return [p for p in _earlier_ledgers(state)
+                if str(p) not in done and p.resolve() != ledger.resolve() and _has_entries(p)]
+
+    if not waiting():
+        return
+    prepare_ledger(ledger)  # strict from here on, so a damaged copy is not set aside by itself
+    notes = []
+    with _ledger_lock(ledger) as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        record = earlier_record(ledger)
+        for source in sorted(waiting(), key=_changed_on_disk, reverse=True):
+            data = _read_locked(source)
+            held = None
+            if data is None:
+                held = f"{source} cannot be read"
+                note = f"MO§ES governance: the earlier audit ledger {source} cannot be read."
+            elif not ledger.exists() or ledger.read_bytes() == data:
+                if not ledger.exists():
+                    _write_new(ledger, data)
+                note = (f"MO§ES governance: the hook and command-line audit ledger from {source.parent} "
+                        f"is now the audit ledger, {ledger}.")
+            else:
+                kept = ledger.with_name(f"audit_ledger.earlier-{hashlib.sha256(data).hexdigest()[:16]}.jsonl")
+                if not kept.exists():
+                    _write_new(kept, data)
+                note = (f"MO§ES governance: the hook and command-line audit ledger from {source.parent} is preserved "
+                        f"as {kept}. The ledger beside your state file stays active.")
+                if not AuditLedger(kept).verify_integrity().get("valid"):
+                    held = f"{kept.name} (from {source.parent}) is damaged"
+            if held:
+                record["held"].append(held)
+                note += " It failed verification: protected actions are blocked until the operator runs /audit archive."
+            record["sources"].append(str(source))
+            notes.append(note)
+        save_earlier_record(ledger, record)
+    if notes:
+        home = governance_home()
+        home.mkdir(parents=True, exist_ok=True)
+        with (home / NOTICE_NAME).open("a", encoding="utf-8") as out:
+            out.write("".join(note + "\n" for note in notes))
+        print("\n".join(notes), file=sys.stderr)

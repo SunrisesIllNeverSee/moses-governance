@@ -18,6 +18,8 @@ REPO = Path(__file__).resolve().parents[1]
 # The state file releases before 1.2.1 shipped inside the repository.
 SHIPPED_DEFAULT = ('{\n  "mode": "None (Unrestricted)",\n  "posture": "SCOUT",\n'
                    '  "role": "Primary",\n  "vault_documents": []\n}\n')
+# A ledger early releases shipped inside the repository.
+SHIPPED_LEDGER = '\n'
 BASH_PYTHON = str(Path(sys.executable).parent)
 
 
@@ -600,13 +602,14 @@ def test_losing_the_race_for_the_migration_notice_is_harmless(machine):
     assert out.stdout.count("carried your existing state over") == 1
 
 
-def test_a_linked_state_file_is_dated_by_its_target(machine):
+def test_a_linked_state_file_is_dated_by_its_target(machine, monkeypatch):
     old = machine.install("1.1.0", marketplace="linked")
     legacy = old / "data" / "governance_state.json"
     legacy.parent.mkdir()
     legacy.write_text(json.dumps({"mode": "High Security", "posture": "SCOUT", "role": "Primary", "vault_documents": []}))
     target = _link_out(machine, legacy)
     os.utime(legacy, (1, 1), follow_symlinks=False)
+    monkeypatch.syspath_prepend(str(REPO / "moses-governance-mcp"))
     from governance.location import _changed_on_disk
     assert _changed_on_disk(legacy) == pytest.approx(target.stat().st_mtime)
 
@@ -795,3 +798,148 @@ def test_someone_who_never_had_records_recovers(machine, home):
                       "--expected-generation", "0", "--expected-hash", status["state_hash"], env=env)
     assert out.returncode == 0, out.stderr
     assert machine.status(root, env=env)["valid"]
+
+
+# -- the plugin-local ledger of a custom-state user ---------------------------
+# In 1.2.2 their hooks and CLI wrote it; the MCP server wrote the one beside
+# the state file.
+
+def _plugin_ledger(root: Path) -> Path:
+    return state_of(root).parent / "audit_ledger.jsonl"
+
+
+def _write_ledger(machine, ledger: Path, action: str) -> bytes:
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    out = machine.cli(REPO, "audit.py", "log_action", "--ledger", str(ledger), "--action", action)
+    assert out.returncode == 0, out.stderr
+    return ledger.read_bytes()
+
+
+def _two_ledgers(machine, beside_too=True):
+    """A 1.2.2 user with a custom state file, upgraded."""
+    old = machine.install("1.2.2")
+    custom = machine.tmp / "own" / "governance_state.json"
+    machine.configure(custom, "DEFENSE")
+    beside = custom.parent / "audit_ledger.jsonl"
+    if not beside_too:
+        for path in custom.parent.glob("audit_ledger*"):
+            path.rename(machine.tmp / ("unused-" + path.name))
+    _write_ledger(machine, _plugin_ledger(old), "from_hooks")
+    root = machine.install("1.2.3")
+    env = machine.env(MOSES_GOVERNANCE_STATE_FILE=str(custom))
+    return root, env, _plugin_ledger(old), beside
+
+
+def _preserved(beside: Path) -> list:
+    return sorted(beside.parent.glob("audit_ledger.earlier-*.jsonl"))
+
+
+def _resolve(machine, root, env, entry):
+    if entry == "hook":
+        machine.hook(root, env=env)
+    elif entry == "cli":
+        assert machine.cli(root, "audit.py", "verify", env=env).returncode == 0
+    else:
+        machine.mcp(root, ("tools/call", {"name": "audit_verify", "arguments": {}}), env=env)
+
+
+def _session(machine, root, env):
+    out = machine.run(["bash", str(root / "hooks" / "session-start.sh")], env=env)
+    assert out.returncode == 0, out.stderr
+    return out.stdout
+
+
+@pytest.mark.parametrize("entry", ["hook", "cli", "mcp"])
+def test_a_plugin_local_ledger_becomes_the_active_one(machine, entry):
+    root, env, source, beside = _two_ledgers(machine, beside_too=False)
+    original = source.read_bytes()
+    _resolve(machine, root, env, entry)
+    assert beside.read_bytes().startswith(original)
+    assert source.read_bytes() == original and not _preserved(beside)
+    assert str(beside) in _session(machine, root, env)
+    assert str(beside) not in _session(machine, root, env)
+
+
+@pytest.mark.parametrize("entry", ["hook", "cli", "mcp"])
+def test_with_both_ledgers_the_earlier_one_is_preserved_beside(machine, entry):
+    root, env, source, beside = _two_ledgers(machine)
+    original, active = source.read_bytes(), beside.read_bytes()
+    _resolve(machine, root, env, entry)
+    _resolve(machine, root, env, entry)
+    [kept] = _preserved(beside)
+    assert kept.read_bytes() == original == source.read_bytes()
+    assert beside.read_bytes().startswith(active) and b"from_hooks" not in beside.read_bytes()
+    assert kept.name in _session(machine, root, env)
+    assert kept.name not in _session(machine, root, env)
+    assert machine.hook(root, env=env, file_path=str(kept), content="x")[0] == "deny"
+    assert _tighten(machine, root, env).returncode == 0
+
+
+@pytest.mark.parametrize("beside_too", [True, False])
+def test_a_corrupt_earlier_ledger_blocks_until_archived(machine, beside_too):
+    root, env, source, beside = _two_ledgers(machine, beside_too)
+    with source.open("a") as f:
+        f.write("not json\n")
+    damaged = source.read_bytes()
+
+    out = _tighten(machine, root, env)
+    assert out.returncode != 0 and "Audit ledger verification failed" in out.stdout + out.stderr
+    verdict, why = machine.hook(root, env=env)
+    assert verdict == "deny" and "/audit archive" in why
+    replies = machine.mcp(root, ("tools/call", {"name": "audit_verify", "arguments": {}}),
+                          ("tools/call", {"name": "audit_recent", "arguments": {}}), env=env)
+    assert json.loads(replies[1]["result"]["content"][0]["text"])["valid"] is False
+    assert not replies[2]["result"].get("isError")
+    if beside_too:
+        assert "component" in json.dumps(replies[2])  # the active history stays readable
+        assert _preserved(beside)[0].name in why
+
+    out = machine.cli(root, "audit.py", "archive", "--operator-confirmed", env=env)
+    assert out.returncode == 0, out.stderr
+    files = sorted(p.name for p in beside.parent.glob("audit_ledger*.jsonl"))
+    assert _tighten(machine, root, env).returncode == 0
+    assert machine.hook(root, "Read", env=env, file_path=str(source))[0] == "allow"
+    assert "verification failed" not in machine.hook(root, env=env)[1]
+    assert sorted(p.name for p in beside.parent.glob("audit_ledger*.jsonl")) == files
+    assert source.read_bytes() == damaged
+    assert any(p.read_bytes() == damaged for p in beside.parent.glob("audit_ledger.*.jsonl"))
+
+
+def test_shipped_and_empty_ledgers_count_as_nothing(machine):
+    root, env, source, beside = _two_ledgers(machine, beside_too=False)
+    source.write_bytes(SHIPPED_LEDGER.encode())
+    empty = machine.install("1.1.0") / "data"
+    empty.mkdir()
+    (empty / "audit_ledger.jsonl").write_text("")
+    _resolve(machine, root, env, "cli")
+    assert not beside.exists() and not _preserved(beside)
+
+
+def test_every_earlier_ledger_is_kept(machine):
+    root, env, source, beside = _two_ledgers(machine, beside_too=False)
+    older = machine.install("1.1.0") / "data" / "audit_ledger.jsonl"
+    original = _write_ledger(machine, older, "older")
+    os.utime(older, (1, 1))
+    newest = source.read_bytes()
+    _resolve(machine, root, env, "cli")
+    [kept] = _preserved(beside)
+    assert beside.read_bytes() == newest and kept.read_bytes() == original
+    assert kept.name in _session(machine, root, env)
+
+
+def test_concurrent_starts_keep_one_copy(machine):
+    root, env, source, beside = _two_ledgers(machine)
+    active = beside.read_bytes()
+    processes = [subprocess.Popen([sys.executable, str(root / "scripts" / "governance_paths.py")], env=env,
+                                  cwd=str(machine.tmp), stdout=subprocess.DEVNULL) for _ in range(8)]
+    assert [p.wait(timeout=90) for p in processes] == [0] * 8
+    assert len(_preserved(beside)) == 1 and beside.read_bytes() == active
+    assert _session(machine, root, env).count(_preserved(beside)[0].name) == 1
+
+
+@pytest.mark.parametrize("name", ["MOSES_GOVERNANCE_AUDIT_FILE", "MOSES_GOVERNANCE_DATA_DIR"])
+def test_other_overrides_leave_earlier_ledgers_alone(machine, name):
+    root, env, source, beside = _two_ledgers(machine)
+    env[name] = str(machine.tmp / "x" / "ledger.jsonl" if "AUDIT" in name else machine.tmp / "iso")
+    _resolve(machine, root, env, "cli")
+    assert not _preserved(beside) and not list((machine.tmp).rglob("audit_ledger.earlier-*"))

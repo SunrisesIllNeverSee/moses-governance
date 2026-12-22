@@ -187,6 +187,11 @@ class AuditLedger:
                 }
             prev_hash = entry["hash"]
 
+        held = earlier_record(self._path)["held"]
+        if held:
+            return {"valid": False, "entries_checked": len(self._entries), "first_failure": 0,
+                    "reason": f"an earlier audit ledger failed verification: {'; '.join(held)}. "
+                              "The operator can accept it as it is with /audit archive"}
         return {
             "valid": True,
             "entries_checked": len(self._entries),
@@ -267,6 +272,36 @@ def format_for_onchain(
 LEDGER_FORMAT = "2"
 
 
+def earlier_record(path: Path) -> dict:
+    """What location.adopt_earlier_ledgers has brought next to this ledger:
+    the sources it has handled and any failure still waiting for the operator."""
+    try:
+        return json.loads(path.with_name(path.name + ".earlier").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {"sources": [], "held": []}
+
+
+def save_earlier_record(path: Path, record: dict) -> None:
+    """Caller holds the ledger lock."""
+    target = path.with_name(path.name + ".earlier")
+    partial = target.with_name(target.name + ".tmp")
+    partial.write_text(json.dumps(record), encoding="utf-8")
+    os.replace(partial, target)
+
+
+def _release_held(path: Path) -> list[str]:
+    with _ledger_lock(path) as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        try:
+            record = earlier_record(path)
+            held = record["held"]
+            if held:
+                save_earlier_record(path, {**record, "held": []})
+            return held
+        finally:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+
+
 def prepare_ledger(path: str | Path) -> None:
     """One-time upgrade of a ledger written before strict verification.
 
@@ -339,8 +374,15 @@ def _rotate_if_large(path: Path) -> None:
 def archive_ledger(path: str | Path, integrity: dict | None = None, *, label: str = "damaged",
                    action: str = "damaged_ledger_archived") -> Path:
     """Move a ledger aside (never delete it) and start a new chain whose first
-    entry records the archived file's name, SHA-256 and why it was archived."""
+    entry records the archived file's name, SHA-256 and why it was archived.
+
+    If the only problem is an earlier ledger preserved beside this one, this
+    ledger is sound and stays; the acceptance is recorded in it instead."""
     path = Path(path)
+    held = _release_held(path)
+    if held and AuditLedger(path).verify_integrity().get("valid"):
+        AuditLedger(path).log_action(component="audit", action="earlier_ledger_accepted", detail={"reasons": held})
+        return path
     with _ledger_lock(path) as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         try:
@@ -403,7 +445,13 @@ def default_ledger_path(state_path: str | Path | None = None) -> Path:
         from .store import default_state_path
         # Carries an earlier store over before anything appends to the new ledger.
         state_path = default_state_path()
-    return Path(state_path).parent / "audit_ledger.jsonl"
+    ledger = Path(state_path).parent / "audit_ledger.jsonl"
+    if os.environ.get("MOSES_GOVERNANCE_STATE_FILE") and not os.environ.get("MOSES_GOVERNANCE_DATA_DIR"):
+        from .location import adopt_earlier_ledgers
+        from .store import default_state_path
+        if Path(state_path) == default_state_path():
+            adopt_earlier_ledgers(Path(state_path), ledger)
+    return ledger
 
 
 # ── CLI Entry Point ────────────────────────────────────────────
@@ -444,7 +492,10 @@ if __name__ == "__main__":
 
     if args.command == "archive":
         moved = archive_ledger(args.ledger)
-        print(f"✓ Ledger archived to {moved.name}; a new chain was started")
+        if moved == Path(args.ledger):
+            print("✓ Earlier ledger failure accepted; the active ledger is unchanged")
+        else:
+            print(f"✓ Ledger archived to {moved.name}; a new chain was started")
 
     elif args.command == "log_action":
         import json as _json

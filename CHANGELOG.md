@@ -17,6 +17,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versio
 - The MCP server writes the same audit ledger as the hooks and command-line scripts, including when `MOSES_GOVERNANCE_AUDIT_FILE` is set.
 - A relative `MOSES_GOVERNANCE_HOME` is relative to your home folder, not to whichever folder a process started in. Activation records from the old location are still found when Claude Code starts in the same folder as before. If nothing is found, governed writes are blocked until the variable is set to a full path.
 - With `MOSES_GOVERNANCE_STATE_FILE` set and no `MOSES_GOVERNANCE_AUDIT_FILE`, the hooks, command-line scripts, MCP server and the check before a state change all use `audit_ledger.jsonl` beside that state file, where the 1.2.2 MCP server kept it.
+- The 1.2.2 hooks and command-line scripts of such a setup wrote a second ledger inside the plugin. It is copied next to the state file once: as the active ledger if there is none, otherwise preserved as `audit_ledger.earlier-<hash>.jsonl`. The session start names it. If it fails verification, protected actions are blocked until the operator runs `/audit archive`. Originals are not changed.
 - The hook protects the governance records under both their configured paths and the paths that symlinks resolve to.
 
 ### Upgrading
