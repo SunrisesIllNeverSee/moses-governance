@@ -437,13 +437,21 @@ def _earlier_ledgers(state: Path) -> list[Path]:
                               for root in roots for of in (_mcp_state, _legacy_state)))
 
 
-def _has_entries(ledger: Path) -> bool:
+def _bytes(path: Path) -> bytes | None:
+    """The contents of a regular, readable file; otherwise None."""
     try:
-        raw = ledger.read_bytes().replace(b"\r\n", b"\n")
-    except FileNotFoundError:
-        return ledger.is_symlink()  # a broken link is a problem to report
+        return path.read_bytes() if path.is_file() else None
     except OSError:
-        return True
+        return None
+
+
+def _has_entries(ledger: Path) -> bool:
+    if not os.path.lexists(ledger):
+        return False
+    raw = _bytes(ledger)
+    if raw is None:
+        return True  # a problem to report
+    raw = raw.replace(b"\r\n", b"\n")
     return bool(raw.strip()) and hashlib.sha256(raw).hexdigest() not in SHIPPED_LEDGER_SHA256
 
 
@@ -452,10 +460,10 @@ def _read_locked(ledger: Path) -> bytes | None:
 
     try:
         if not ledger.with_suffix(ledger.suffix + ".lock").exists():
-            return ledger.read_bytes()
+            return _bytes(ledger)
         with _ledger_lock(ledger) as lock:
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-            return ledger.read_bytes()
+            return _bytes(ledger)
     except OSError:
         return None
 
@@ -468,9 +476,15 @@ def _write_new(target: Path, data: bytes) -> None:
             out.write(data)
             out.flush()
             os.fsync(out.fileno())
-        os.link(partial, target)
+        try:
+            os.link(partial, target)
+        except FileExistsError:
+            raise
+        except OSError:  # no hard links on this disk; the caller holds the lock
+            os.rename(partial, target)
     finally:
-        os.unlink(partial)
+        if os.path.lexists(partial):
+            os.unlink(partial)
     if target.read_bytes() != data:
         raise OSError(f"{target.name} did not copy intact")
 
@@ -485,9 +499,12 @@ def adopt_earlier_ledgers(state: Path, ledger: Path) -> None:
     from .audit import AuditLedger, _ledger_lock, earlier_record, prepare_ledger, save_earlier_record
 
     def waiting() -> list[Path]:
-        done = set(earlier_record(ledger)["sources"])
+        record = earlier_record(ledger)
+        if record.get("damaged"):
+            return []  # blocked until the operator archives; see audit._release_held
+        done, own = set(record["sources"]), os.path.realpath(ledger)
         return [p for p in _earlier_ledgers(state)
-                if str(p) not in done and p.resolve() != ledger.resolve() and _has_entries(p)]
+                if str(p) not in done and os.path.realpath(p) != own and _has_entries(p)]
 
     if not waiting():
         return
@@ -500,26 +517,34 @@ def adopt_earlier_ledgers(state: Path, ledger: Path) -> None:
             data = _read_locked(source)
             held = None
             if data is None:
-                held = f"{source} cannot be read"
-                note = f"MO§ES governance: the earlier audit ledger {source} cannot be read."
-            elif not ledger.exists() or ledger.read_bytes() == data:
-                if not ledger.exists():
+                held = f"{source} cannot be read (it is left where it is; fix its permissions to keep a copy)"
+                note = f"MO§ES governance: the earlier audit ledger {source} cannot be read and was not copied."
+            elif not os.path.lexists(ledger) or _bytes(ledger) == data:
+                if not os.path.lexists(ledger):
                     _write_new(ledger, data)
                 note = (f"MO§ES governance: the hook and command-line audit ledger from {source.parent} "
                         f"is now the audit ledger, {ledger}.")
             else:
-                kept = ledger.with_name(f"audit_ledger.earlier-{hashlib.sha256(data).hexdigest()[:16]}.jsonl")
-                if not kept.exists():
+                stem = f"audit_ledger.earlier-{hashlib.sha256(data).hexdigest()[:16]}"
+                kept, number, wrong = ledger.with_name(f"{stem}.jsonl"), 0, []
+                while os.path.lexists(kept) and _bytes(kept) != data:  # never replaced
+                    wrong.append(kept.name)
+                    number += 1
+                    kept = ledger.with_name(f"{stem}-{number}.jsonl")
+                if not os.path.lexists(kept):
                     _write_new(kept, data)
                 note = (f"MO§ES governance: the hook and command-line audit ledger from {source.parent} is preserved "
                         f"as {kept}. The ledger beside your state file stays active.")
-                if not AuditLedger(kept).verify_integrity().get("valid"):
+                if wrong:
+                    held = f"{', '.join(wrong)} is damaged (a good copy is {kept.name})"
+                elif not AuditLedger(kept).verify_integrity().get("valid"):
                     held = f"{kept.name} (from {source.parent}) is damaged"
-            if held:
+            if held and not record.get("accepted"):
                 record["held"].append(held)
                 note += " It failed verification: protected actions are blocked until the operator runs /audit archive."
             record["sources"].append(str(source))
             notes.append(note)
+        record.pop("accepted", None)
         save_earlier_record(ledger, record)
     if notes:
         home = governance_home()

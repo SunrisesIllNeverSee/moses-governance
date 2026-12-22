@@ -3,6 +3,7 @@
 Every test uses its own temporary HOME and copies of the plugin laid out like
 Claude Code's version folders.
 """
+import errno
 import hashlib
 import json
 import os
@@ -943,3 +944,170 @@ def test_other_overrides_leave_earlier_ledgers_alone(machine, name):
     env[name] = str(machine.tmp / "x" / "ledger.jsonl" if "AUDIT" in name else machine.tmp / "iso")
     _resolve(machine, root, env, "cli")
     assert not _preserved(beside) and not list((machine.tmp).rglob("audit_ledger.earlier-*"))
+
+
+# -- damage of any kind: refused cleanly, and recoverable ---------------------
+
+def _replace(path: Path, make) -> None:
+    path.unlink(missing_ok=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    make(path)
+
+
+def _content(change):
+    return lambda path, good: _replace(path, lambda p: p.write_bytes(change(good)))
+
+
+DAMAGE = {
+    "utf8_end": _content(lambda good: good + b'{"detail": "\xe2\x82'),
+    "utf8_middle": _content(lambda good: b"\xff\xfe\n" + good),
+    "truncated": _content(lambda good: good[:-20]),
+    "nul": _content(lambda good: good + b"\x00" * 16),
+    "not_object": _content(lambda good: good + b"[1]\n"),
+    "missing_keys": _content(lambda good: good + b"{}\n"),
+    "wrong_types": _content(lambda good: good + b'{"id": "x", "previous_hash": [], "hash": {}}\n'),
+    "surrogate": _content(lambda good: b'{"id": 0, "previous_hash": "' + b"0" * 64 + b'", "d": "\\ud800"}\n'),
+    "deep": _content(lambda good: good + b"[" * 200000 + b"\n"),
+    "broken_link": lambda path, good: _replace(path, lambda p: p.symlink_to(p.parent / "gone" / "x")),
+    "unreadable": lambda path, good: (_replace(path, lambda p: p.write_bytes(good)), path.chmod(0)),
+    "directory": lambda path, good: _replace(path, lambda p: p.mkdir()),
+}
+
+
+def _damaged_setup(machine, where, kind):
+    """Returns (root, env) with a configured store and one damaged ledger."""
+    if where == "default":
+        root = machine.install("1.2.3")
+        machine.configure(machine.data / "governance_state.json", "DEFENSE")
+        ledger, env = machine.data / "audit_ledger.jsonl", machine.env()
+        DAMAGE[kind](ledger, ledger.read_bytes())
+    elif where == "active":
+        root = machine.install("1.2.3")
+        _, ledger, env = _custom_state(machine)
+        DAMAGE[kind](ledger, ledger.read_bytes())
+    else:  # found while bringing the plugin-local ledger along
+        root, env, source, beside = _two_ledgers(machine, beside_too=where != "source_only")
+        good = source.read_bytes()
+        if where == "preserved":  # left behind by an interrupted copy
+            name = f"audit_ledger.earlier-{hashlib.sha256(good).hexdigest()[:16]}.jsonl"
+            DAMAGE[kind](beside.parent / name, good)
+        else:
+            DAMAGE[kind](source, good)
+    return root, env
+
+
+def _assert_blocked_then_recovered(machine, root, env):
+    verdict, why = machine.hook(root, env=env)
+    assert verdict == "deny" and "/audit archive" in why and "Traceback" not in why, why
+    now = machine.status(root, env=env)
+    assert now["valid"]
+    move = {"posture": "SCOUT", "expected_generation": now["generation"], "expected_hash": now["state_hash"]}
+    replies = machine.mcp(root, ("tools/call", {"name": "govern_set_posture", "arguments": move}),
+                          ("tools/call", {"name": "audit_verify", "arguments": {}}),
+                          ("tools/call", {"name": "audit_recent", "arguments": {}}), env=env)
+    assert replies[1]["result"]["isError"] and "Audit ledger verification failed" in json.dumps(replies[1])
+    assert json.loads(replies[2]["result"]["content"][0]["text"])["valid"] is False
+    assert not replies[3]["result"].get("isError"), replies[3]
+    for command in ("verify", "recent"):
+        out = machine.cli(root, "audit.py", command, env=env)
+        assert out.returncode == 0 and "Traceback" not in out.stderr, out.stderr
+    out = machine.cli(root, "audit.py", "archive", "--operator-confirmed", env=env)
+    assert out.returncode == 0, out.stderr
+
+    for _ in range(2):  # the next runs are not blocked
+        assert "verification failed" not in machine.hook(root, env=env)[1]
+    assert _tighten(machine, root, env).returncode == 0
+    out = machine.cli(root, "audit.py", "verify", env=env)
+    assert "Chain valid" in out.stdout, out.stdout + out.stderr
+
+
+@pytest.mark.parametrize("where", ["active", "default", "preserved", "source", "source_only"])
+@pytest.mark.parametrize("kind", list(DAMAGE))
+def test_any_damage_blocks_cleanly_and_archive_recovers(machine, kind, where):
+    root, env = _damaged_setup(machine, where, kind)
+    _assert_blocked_then_recovered(machine, root, env)
+
+
+BAD_RECORDS = {
+    "empty": b"", "truncated": b'{"sources": ["a"', "not_json": b"nope", "utf8": b"\xff",
+    "list": b"[]", "no_keys": b"{}", "wrong_type": b'{"sources": 1, "held": []}',
+    "wrong_item": b'{"sources": [], "held": [1]}',
+}
+
+
+@pytest.mark.parametrize("source_damaged", [False, True])
+@pytest.mark.parametrize("kind", [*BAD_RECORDS, "broken_link", "unreadable", "directory"])
+def test_a_damaged_record_blocks_until_archived(machine, kind, source_damaged):
+    root, env, source, beside = _two_ledgers(machine)
+    if source_damaged:
+        DAMAGE["utf8_end"](source, source.read_bytes())
+    _resolve(machine, root, env, "cli")
+    record = beside.with_name(beside.name + ".earlier")
+    if kind in BAD_RECORDS:
+        _replace(record, lambda p: p.write_bytes(BAD_RECORDS[kind]))
+    else:
+        DAMAGE[kind](record, record.read_bytes())
+    _assert_blocked_then_recovered(machine, root, env)
+    ledgers = sorted(p.name for p in beside.parent.glob("audit_ledger*.jsonl"))
+    _resolve(machine, root, env, "cli")
+    assert sorted(p.name for p in beside.parent.glob("audit_ledger*.jsonl")) == ledgers
+    assert len(_preserved(beside)) == 1
+
+
+def test_damaged_ledger_in_an_earlier_default_install_is_carried_and_recoverable(machine):
+    old = machine.install("1.2.2")
+    machine.configure(state_of(old), "DEFENSE")
+    DAMAGE["utf8_end"](_plugin_ledger(old), _plugin_ledger(old).read_bytes())
+    root = machine.install("1.2.3")
+    _assert_blocked_then_recovered(machine, root, machine.env())
+
+
+def test_the_audit_command_names_the_recovery(machine):
+    text = (REPO / "commands" / "audit.md").read_text(encoding="utf-8")
+    assert "/audit archive" in text and "archive --operator-confirmed" in text
+
+
+@pytest.mark.parametrize("kind", ["broken_link", "unreadable", "directory"])
+def test_an_earlier_default_install_that_cannot_be_copied_says_how_to_recover(machine, kind):
+    old = machine.install("1.2.2")
+    machine.configure(state_of(old), "DEFENSE")
+    DAMAGE[kind](_plugin_ledger(old), _plugin_ledger(old).read_bytes())
+    root = machine.install("1.2.3")
+    verdict, why = machine.hook(root)
+    assert verdict == "deny" and "deactivate --operator-confirmed" in why and "Traceback" not in why
+    assert machine.cli(root, "governance_store.py", "deactivate", "--operator-confirmed").returncode == 0
+    assert machine.hook(root)[0] == "allow"
+
+
+def test_recovery_works_where_hard_links_do_not(machine, monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO / "moses-governance-mcp"))
+    from governance import audit, location
+
+    def refuse(*args, **kwargs):
+        raise OSError(errno.ENOTSUP, "no hard links here")
+    monkeypatch.setattr(os, "link", refuse)
+    location._write_new(machine.tmp / "copy.jsonl", b"data\n")
+    assert (machine.tmp / "copy.jsonl").read_bytes() == b"data\n"
+    ledger = machine.tmp / "audit_ledger.jsonl"
+    ledger.write_bytes(b"\xff\n")
+    moved = audit.archive_ledger(ledger)
+    assert moved.read_bytes() == b"\xff\n" and audit.AuditLedger(ledger).verify_integrity()["valid"]
+    assert not list(machine.tmp.glob(".copying-*"))
+
+
+def test_a_broken_format_marker_does_not_lock_out(machine):
+    root = machine.install("1.2.3")
+    machine.configure(machine.data / "governance_state.json", "DEFENSE")
+    marker = machine.data / "audit_ledger.jsonl.format"
+    _replace(marker, lambda p: p.symlink_to(p.parent / "gone" / "x"))
+    assert "verification failed" not in machine.hook(root)[1]
+    assert _tighten(machine, root, machine.env()).returncode == 0
+
+
+def test_the_hook_asks_before_the_documented_recovery_command(machine):
+    root = machine.install("1.2.3")
+    _, ledger, env = _custom_state(machine)
+    DAMAGE["utf8_end"](ledger, ledger.read_bytes())
+    command = 'python3 "${CLAUDE_PLUGIN_ROOT}/scripts/audit.py" archive --operator-confirmed'
+    assert command in (REPO / "commands" / "audit.md").read_text(encoding="utf-8")
+    assert machine.hook(root, "Bash", env=env, command=command)[0] == "ask"
