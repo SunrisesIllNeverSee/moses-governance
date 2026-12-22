@@ -362,6 +362,8 @@ class GovernanceStore:
         unknown = set(updates) - _ALLOWED_STATE_FIELDS
         if unknown:
             raise GovernanceStoreError(f"Unsupported state fields: {', '.join(sorted(unknown))}")
+        if "vault_documents" in updates and operation not in _VAULT_OPERATIONS:
+            raise GovernanceStoreError("Only a vault operation may change vault documents.")
         # A refused vault change must not create the store: that would switch on
         # the SCOUT default for someone who never ran /govern.
         if operation in _VAULT_OPERATIONS and not self.exists() and not self.writes_blocked_reason():
@@ -427,8 +429,6 @@ class GovernanceStore:
             # transaction. Enforce the destructive operation here, regardless
             # of the command spelling or the caller (CLI, MCP, library).
             if "vault_documents" in updates:
-                if operation not in _VAULT_OPERATIONS:
-                    raise GovernanceStoreError("Only a vault operation may change vault documents.")
                 before = current.state.get("vault_documents", [])
                 after = next_state["vault_documents"]
                 if operation == "vault.clear":
@@ -445,6 +445,14 @@ class GovernanceStore:
                     # impersonate a clear or drop other documents.
                     if not after or after[:-1] != [d for d in before if d.get("name") != after[-1].get("name")]:
                         raise GovernanceStoreError("Vault load may only add or replace one named document.")
+                    doc = after[-1]
+                    if not isinstance(doc.get("name"), str) or not doc["name"].strip():
+                        raise GovernanceStoreError("A vault document needs a nonempty name.")
+                    if not isinstance(doc.get("category", "general"), str):
+                        raise GovernanceStoreError("Vault document category must be text.")
+                    if not isinstance(doc.get("content"), str):
+                        raise GovernanceStoreError("A vault document needs text content.")
+                    require_vault_content(doc["content"])
                 elif operation in {"vault.unload", "cli.vault_unload"}:
                     removed = [d for d in before if d not in after]
                     if not removed or len({d.get("name") for d in removed}) != 1 or after != [d for d in before if d.get("name") != removed[0].get("name")]:

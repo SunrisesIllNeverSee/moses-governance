@@ -605,3 +605,22 @@ def test_aliased_cli_invocation_cannot_skip_store_policy(vault):
     assert result.returncode == 1
     assert "trusted operator confirmation" in json.loads(result.stdout)["error"]
     assert vault.store.read() == before
+
+
+@pytest.mark.parametrize("doc", [{}, {**DOC, "name": " "}, {**DOC, "name": 42}, {**DOC, "content": " "}, {**DOC, "content": 42}, {**DOC, "category": []}])
+@pytest.mark.parametrize("op", ("vault.load", "cli.vault_load"))
+def test_invalid_documents_refused_at_store(vault, doc, op):
+    vault.turn_on()
+    before = vault.store.read()
+    with pytest.raises(GovernanceStoreError):
+        commit(vault, op, updates={"vault_documents": [doc]})
+    assert vault.store.read() == before
+
+
+def test_unknown_vault_write_does_not_activate_governance(vault):
+    before = vault.store.read()
+    assert not vault.created
+    with pytest.raises(GovernanceStoreError, match="Only a vault operation"):
+        commit(vault, "other.operation", updates={"vault_documents": [DOC]})
+    assert not vault.created
+    assert vault.store.read() == before
