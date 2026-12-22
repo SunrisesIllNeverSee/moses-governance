@@ -53,7 +53,7 @@ from governance.audit import (
     hash_conversation,
     format_for_onchain,
 )
-from governance.store import GovernanceStore, GovernanceStoreError
+from governance.store import GovernanceStore, GovernanceStoreError, require_vault_content
 from governance.commitment import evaluate_commitment, score_commitment
 from governance.oracle import grok_verify_sync
 from governance.swarm import run_swarm_round, SwarmConfig
@@ -73,7 +73,7 @@ from governance.meta import (
 
 mcp = FastMCP(
     name="moses-governance",
-    version="1.2.3",
+    version="1.2.4",
     instructions="Constitutional governance engine for AI agents — MO§ES™",
 )
 
@@ -297,6 +297,7 @@ def vault_load(name: str, content: str, category: str = "general", expected_gene
     Injected into every governed context via assemble_context().
     Returns: {"loaded": name, "vault_count": int}
     """
+    require_vault_content(content)
     session_id = _resolve_session(ctx)
     gs = _get_session(session_id)
 

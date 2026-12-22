@@ -1,11 +1,11 @@
 ---
 name: vault
-description: Manages the governance document vault — load, inject, and unload constitutional documents that are woven into every governed context.
+description: Manages the governance document vault — load, list, unload and clear constitutional documents, which are returned in the assembled governance context.
 ---
 
 # MO§ES™ Vault Skill
 
-The vault is the document layer of constitutional governance. Loaded documents are injected into every governed context via `assemble_context()` — they are not optional attachments, they are constitutional inputs.
+The vault is the document layer of constitutional governance. Loaded documents are returned under `vault_context` by the MCP tool `govern_assemble_context`. They are not added to prompts automatically: call it when a task should follow them.
 
 ## Activation
 
@@ -35,8 +35,8 @@ This skill activates automatically when:
 4. Log to audit trail: `vault_load — [name]`
 
 **On every governed action:**
-- All vault documents are injected into the governed context payload under `vault_context`
-- Documents are provided to Claude alongside `constitutional_governance` and `role_assignment`
+- Call `govern_assemble_context`; its payload carries all vault documents under `vault_context`
+- That payload provides them alongside `constitutional_governance` and `role_assignment`
 - Vault content is treated as constitutional — it constrains behavior, not just informs it
 
 **On `/vault list`:**
@@ -59,7 +59,7 @@ The vault plugs directly into `assemble_context()` in `scripts/governance.py`:
 ]
 ```
 
-Every document in the vault becomes part of the constitutional payload every agent receives. This is why vault documents must be governance-grade — they operate at the same authority level as the mode, posture, and role.
+Every document in the vault is part of the payload that call returns. This is why vault documents must be governance-grade — they operate at the same authority level as the mode, posture, and role.
 
 ## Audit Logging
 
@@ -70,7 +70,7 @@ All vault operations are logged to the audit trail:
 
 ## State Persistence
 
-Vault contents are stored in the governance store (`~/.moses-governance/data/` by default) under `vault_documents`. They persist across commands within a session and are restored on `SessionStart` via `session-start.sh`.
+Vault contents are stored in the governance store (`~/.moses-governance/data/` by default) under `vault_documents`. They persist across commands, sessions and restarts. The `SessionStart` hook reports mode, posture and role, not the documents.
 
 ---
 

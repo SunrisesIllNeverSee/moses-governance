@@ -57,6 +57,75 @@ def _sed_is_read_only(args: list[str]) -> bool:
     return True
 
 
+# A line continued onto the next --option, as the slash commands write them. Any
+# other backslash-newline is left alone, so the newline stays visible below and
+# the command is not treated as a single one.
+_CONTINUATION = re.compile(r"(?<=[ \t])\\\n(?=[ \t]*--[a-z])")
+
+
+def _one_line(command: str, root: str) -> str:
+    """Resolve the plugin-root variable and join continued option lines.
+
+    A comment cannot be continued, and telling a comment from a quoted "#" means
+    parsing the shell, so a command with any "#" is not joined."""
+    joinable = "#" not in command
+    command = command.replace("${CLAUDE_PLUGIN_ROOT}", root).replace("$CLAUDE_PLUGIN_ROOT", root)
+    return _CONTINUATION.sub(" ", command) if joinable else command
+
+
+# Clearing the vault removes every document. Saying so in the action lets the
+# mode's existing rules for destructive actions apply to it.
+_CLEARS_VAULT = " (clear all vault documents)"
+_VAULT_CLEAR_COMMAND = re.compile(r"""\bvault\.py["']?\s+["']?clear\b""")
+_VAULT_OTHER_SUBCOMMANDS = {"load", "unload", "list", "context", "categories", "-h", "--help"}
+
+
+def _shell_words(text: str) -> list[str]:
+    """Words and operators, with quotes and backslashes removed as bash would."""
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    return list(lexer)
+
+
+def _is_operator(word: str, characters: str = "();<>|&") -> bool:
+    return bool(word) and all(c in characters for c in word)
+
+
+def _clears_vault(command: str) -> bool:
+    """Whether a shell command may run `vault.py clear`. Detection only: it decides
+    what to ask about, never what is allowed. In doubt it says yes."""
+    joined = command.replace("\\\n", "")
+    try:
+        words = _shell_words(joined)
+    except ValueError:
+        return "vault.py" in re.sub(r"""["'\\]""", "", joined).lower()
+    # One plain load: its text and path are data, whatever they mention.
+    if (len(words) > 2 and words[0] in {"python", "python3"} and os.path.basename(words[1]) == "vault.py"
+            and words[2] == "load" and not re.search(r"[$`\n\r]", joined)
+            and not any(_is_operator(w) for w in words)):
+        return False
+    if _VAULT_CLEAR_COMMAND.search(command) or _VAULT_CLEAR_COMMAND.search(joined):
+        return True
+    for index, word in enumerate(words):
+        # A command inside a string, as in bash -c "..." or eval "...".
+        before = words[index - 1] if index else ""
+        if (before == "eval" or re.fullmatch(r"-[A-Za-z]*c", before)) and word != command and _clears_vault(word):
+            return True
+        lowered = word.lower()  # the file system may ignore case
+        if re.search(r"vault\.py[$`]", lowered):
+            return True
+        if os.path.basename(lowered) != "vault.py":
+            continue
+        following = next((w for w in words[index + 1:] if w != "--"), None)
+        # Nothing, or the end of this command: vault.py only prints its help,
+        # unless xargs supplies the arguments.
+        if (following is None or _is_operator(following, "();|&")) and "xargs" not in words:
+            continue
+        if following not in _VAULT_OTHER_SUBCOMMANDS:
+            return True
+    return False
+
 _ASK_LOOSEN = "__ask_operator_loosen__"
 _ASK_ARCHIVE = "__ask_operator_archive__"
 _ASK_DEACTIVATE = "__ask_operator_deactivate__"
@@ -240,13 +309,13 @@ def _tool_action(tool_name: str, tool_input: dict) -> tuple[bool, str]:
         # often across continuation lines. Resolve exactly that variable (nothing
         # else) before looking for shell metacharacters.
         root = str(ROOT)
-        command = (command.replace("${CLAUDE_PLUGIN_ROOT}", root)
-                          .replace("$CLAUDE_PLUGIN_ROOT", root)
-                          .replace("\\\n", " "))
+        command = _one_line(command, root)
         # Classify by what the command does, not by where the plugin is installed:
         # an install path such as /private/tmp/... or ~/send/... must not trip the
         # keyword rules (e.g. "private" -> sensitive data), so show the variable form.
         shown = command.replace(root, "${CLAUDE_PLUGIN_ROOT}")
+        if _clears_vault(command):
+            shown += _CLEARS_VAULT
         if re.search(r"[;|&<>`$\n]", command):
             return True, f"write/update governance state via shell action: {shown}"
         try:
@@ -297,6 +366,8 @@ def _tool_action(tool_name: str, tool_input: dict) -> tuple[bool, str]:
         leaf = name.rsplit("__", 1)[-1]
         verb = "delete" if leaf.startswith(("delete", "remove")) else "write/update"
         return True, f"{verb} a file via {tool_name}"
+    if own_server and leaf == "vault_clear":
+        return True, f"write/update governance state via {tool_name}{_CLEARS_VAULT}"
     writes = {"bash", "apply_patch", "edit", "write", "create", "delete", "move", "rename"}
     if name in writes or name.startswith("mcp__"):
         return True, f"write/update governance state via {json.dumps({'tool_name': tool_name, 'tool_input': tool_input}, ensure_ascii=False)}"
@@ -367,7 +438,7 @@ def main() -> int:
             # Governance is opt-in: until /govern is run, nothing is enforced.
             print("MO§ES governance is not active yet. Run /govern <mode> to turn it on.", file=sys.stderr)
             return 0
-        if name == "bash" and _touches_plugin_files(str(tool_input.get("command", "")).replace("${CLAUDE_PLUGIN_ROOT}", str(ROOT)).replace("$CLAUDE_PLUGIN_ROOT", str(ROOT))):
+        if name == "bash" and _touches_plugin_files(_one_line(str(tool_input.get("command", "")), str(ROOT))):
             return _decide("deny", "Shell commands may not touch MO§ES governance's own state, hooks or code. "
                                    "Use the /govern, /posture, /role and /audit commands.")
         snapshot = store.read()

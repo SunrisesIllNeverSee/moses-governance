@@ -42,6 +42,7 @@ _DEFAULT_STATE = {
     "agent_name": "",
 }
 _ALLOWED_STATE_FIELDS = frozenset(_DEFAULT_STATE)
+_VAULT_OPERATIONS = frozenset({"vault.load", "vault.unload", "vault.clear", "cli.vault_load", "cli.vault_unload"})
 
 
 class GovernanceStoreError(RuntimeError):
@@ -135,6 +136,24 @@ def is_marked_active(state_path: str | Path) -> bool:
 
 def clear_active(state_path: str | Path) -> None:
     _activation_marker(state_path).unlink(missing_ok=True)
+
+
+def read_vault_file(path: str) -> str:
+    """The text of a document named with --file. A wrong path is an error, never an empty document."""
+    if not path:
+        raise GovernanceStoreError("--file needs the path of a document.")
+    source = Path(os.path.expandvars(path)).expanduser()
+    try:
+        return source.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise GovernanceStoreError(f"Cannot read vault document {path}: {exc}") from exc
+
+
+def require_vault_content(content: str | None) -> str:
+    """A vault document with no text would silently replace one of the same name."""
+    if not (content or "").strip():
+        raise GovernanceStoreError("A vault document needs text: give a file or content that is not empty.")
+    return content
 
 
 class GovernanceStore:
@@ -343,6 +362,11 @@ class GovernanceStore:
         unknown = set(updates) - _ALLOWED_STATE_FIELDS
         if unknown:
             raise GovernanceStoreError(f"Unsupported state fields: {', '.join(sorted(unknown))}")
+        # A refused vault change must not create the store: that would switch on
+        # the SCOUT default for someone who never ran /govern.
+        if operation in _VAULT_OPERATIONS and not self.exists() and not self.writes_blocked_reason():
+            raise GovernanceStoreError("Governance is not active, so vault documents cannot be changed. "
+                                       "Run /govern <mode>, then /posture defense or offense.")
 
         con = self._connect()
         projection_snapshot: StateSnapshot
@@ -378,11 +402,7 @@ class GovernanceStore:
                 "govern.set_posture": {"posture"},
                 "govern.set_role": {"role"},
                 "cli.set_state": {"mode", "posture", "role"},
-                "vault.load": {"vault_documents"},
-                "vault.unload": {"vault_documents"},
-                "vault.clear": {"vault_documents"},
-                "cli.vault_load": {"vault_documents"},
-                "cli.vault_unload": {"vault_documents"},
+                **{name: {"vault_documents"} for name in _VAULT_OPERATIONS},
                 "meta.analyze_trail": set(),
                 "meta.reject_proposal": set(),
                 "lineage.initialize": set(),
@@ -390,9 +410,9 @@ class GovernanceStore:
             if operation in operation_fields:
                 if set(updates) - operation_fields[operation]:
                     raise GovernanceStoreError(f"Operation {operation} cannot update unrelated state fields.")
-                if operation in control_plane_operations and resource_updates:
+                if operation in control_plane_operations | _VAULT_OPERATIONS and resource_updates:
                     raise GovernanceStoreError(f"Operation {operation} cannot update resources.")
-                if operation not in control_plane_operations and updates:
+                if updates and not operation_fields[operation]:
                     raise GovernanceStoreError(f"Operation {operation} is resource-only.")
             if set(resource_updates) & {"constitution.json", "core_principles.json", "amendments.jsonl"}:
                 raise GovernanceStoreError("Privileged constitution changes require a trusted operator identity provider, which is not configured.")

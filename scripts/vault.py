@@ -13,7 +13,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "moses-governance-mcp"))
-from governance.store import GovernanceStore, GovernanceStoreError, default_state_path
+from governance.store import GovernanceStore, GovernanceStoreError, default_state_path, read_vault_file, require_vault_content
 
 DEFAULT_STATE = str(default_state_path())
 
@@ -50,14 +50,14 @@ def _transition(state_path: str, operation: str, docs: list[dict], expected_gene
 
 def load_document(name: str, category: str = "general", content: str = "", file_path: str | None = None, state_path: str = DEFAULT_STATE, expected_generation: int | None = None, expected_hash: str | None = None) -> dict:
     """Load a document into the active vault."""
+    # Read from file if provided
+    if file_path is not None:
+        content = read_vault_file(file_path)
+    require_vault_content(content)
+
     s = _load_state(state_path)
     if "vault_documents" not in s:
         s["vault_documents"] = []
-
-    # Read from file if provided
-    if file_path and os.path.exists(file_path):
-        with open(file_path, "r", encoding="utf-8") as f:
-            content = f.read()
 
     # Remove existing with same name, then add
     s["vault_documents"] = [d for d in s["vault_documents"] if d.get("name") != name]
@@ -147,33 +147,40 @@ if __name__ == "__main__":
 
     args = parser.parse_args()
 
-    if args.command == "load":
-        result = load_document(args.name, args.category, args.content, args.file, args.state, args.expected_generation, args.expected_hash)
-        print(json.dumps(result))
+    try:
+        if args.command == "load":
+            result = load_document(args.name, args.category, args.content, args.file, args.state, args.expected_generation, args.expected_hash)
+            print(json.dumps(result))
 
-    elif args.command == "unload":
-        result = unload_document(args.name, args.state, args.expected_generation, args.expected_hash)
-        print(json.dumps(result))
+        elif args.command == "unload":
+            result = unload_document(args.name, args.state, args.expected_generation, args.expected_hash)
+            print(json.dumps(result))
+            if "error" in result:
+                raise SystemExit(1)
 
-    elif args.command == "list":
-        docs = list_documents(args.state)
-        if docs:
-            for d in docs:
-                print(f"  [{d.get('category', 'general')}] {d.get('name', '')}")
+        elif args.command == "list":
+            docs = list_documents(args.state)
+            if docs:
+                for d in docs:
+                    print(f"  [{d.get('category', 'general')}] {d.get('name', '')}")
+            else:
+                print("  Vault is empty.")
+
+        elif args.command == "context":
+            payload = get_context_payload(args.state)
+            print(json.dumps(payload, indent=2))
+
+        elif args.command == "clear":
+            result = clear_vault(args.state, args.expected_generation, args.expected_hash)
+            print(json.dumps(result))
+
+        elif args.command == "categories":
+            for cat in CATEGORIES:
+                print(f"  {cat}")
+
         else:
-            print("  Vault is empty.")
+            parser.print_help()
 
-    elif args.command == "context":
-        payload = get_context_payload(args.state)
-        print(json.dumps(payload, indent=2))
-
-    elif args.command == "clear":
-        result = clear_vault(args.state, args.expected_generation, args.expected_hash)
-        print(json.dumps(result))
-
-    elif args.command == "categories":
-        for cat in CATEGORIES:
-            print(f"  {cat}")
-
-    else:
-        parser.print_help()
+    except GovernanceStoreError as exc:
+        print(json.dumps({"error": str(exc)}, ensure_ascii=False))
+        raise SystemExit(1)

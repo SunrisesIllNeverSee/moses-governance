@@ -570,7 +570,7 @@ if __name__ == "__main__":
     import sys as _sys
     from pathlib import Path as _Path
     _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
-    from governance.store import GovernanceStore as _Store, default_state_path as _default_state_path
+    from governance.store import GovernanceStore as _Store, default_state_path as _default_state_path, GovernanceStoreError, read_vault_file, require_vault_content
     _state_store = lambda: _Store(_os.path.expandvars(args.state) if args.state else _default_state_path())
 
     if args.command == "translate_mode":
@@ -619,20 +619,21 @@ if __name__ == "__main__":
         print(_json.dumps({"updated": True, "state": {k: v for k, v in result.state.items() if k != "vault_documents"}, **result.public_metadata()}))
 
     elif args.command == "vault_load":
-        store = _state_store()
-        s = store.read().state
-        if "vault_documents" not in s:
-            s["vault_documents"] = []
-        # Read content from file if --file provided, else use --content
-        content = args.content
-        if args.file and _os.path.exists(args.file):
-            with open(args.file, "r", encoding="utf-8") as f:
-                content = f.read()
-        # Remove existing entry with same name before adding
-        s["vault_documents"] = [d for d in s["vault_documents"] if d.get("name") != args.name]
-        s["vault_documents"].append({"name": args.name, "category": args.category, "content": content})
-        result = store.transition("cli.vault_load", updates={"vault_documents": s["vault_documents"]}, expected_generation=args.expected_generation, expected_hash=args.expected_hash, actor="governance-engine-cli", detail={"name": args.name, "category": args.category})
-        print(_json.dumps({"loaded": args.name, "category": args.category, "vault_count": len(s["vault_documents"]), **result.public_metadata()}))
+        try:
+            # Read content from file if --file provided, else use --content
+            content = require_vault_content(read_vault_file(args.file) if args.file is not None else args.content)
+            store = _state_store()
+            s = store.read().state
+            if "vault_documents" not in s:
+                s["vault_documents"] = []
+            # Remove existing entry with same name before adding
+            s["vault_documents"] = [d for d in s["vault_documents"] if d.get("name") != args.name]
+            s["vault_documents"].append({"name": args.name, "category": args.category, "content": content})
+            result = store.transition("cli.vault_load", updates={"vault_documents": s["vault_documents"]}, expected_generation=args.expected_generation, expected_hash=args.expected_hash, actor="governance-engine-cli", detail={"name": args.name, "category": args.category})
+            print(_json.dumps({"loaded": args.name, "category": args.category, "vault_count": len(s["vault_documents"]), **result.public_metadata()}))
+        except GovernanceStoreError as exc:
+            print(_json.dumps({"error": str(exc)}, ensure_ascii=False))
+            raise SystemExit(1)
 
     elif args.command == "vault_unload":
         store = _state_store()
