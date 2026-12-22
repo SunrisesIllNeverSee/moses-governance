@@ -120,9 +120,14 @@ def commit(vault, operation, **changes):
 @pytest.mark.parametrize("operation", VAULT_OPERATIONS)
 def test_vault_operations_change_vault_documents_only(vault, operation):
     vault.turn_on()
+    if operation in {"vault.clear", "vault.unload", "cli.vault_unload"}:
+        commit(vault, "vault.load", updates={"vault_documents": [DOC]})
+        target = []
+    else:
+        target = [DOC]
     before = vault.store.read().state
-    after = commit(vault, operation, updates={"vault_documents": [DOC]}).state
-    assert after == {**before, "vault_documents": [DOC]}
+    after = commit(vault, operation, updates={"vault_documents": target}).state
+    assert after == {**before, "vault_documents": target}
     assert vault.store.verify()["valid"]
     for updates in ({"mode": "High Security"}, {"posture": "SCOUT"}, {"role": "Observer"},
                     {"vault_documents": [], "role": "Observer"}):
@@ -536,4 +541,67 @@ def test_mcp_refuses_a_load_with_no_text(vault, content):
     before = vault.store.read()
     (failed, text), = vault.mcp([("vault_load", {**call[1], "expected_generation": "current"})])
     assert failed and "needs text" in text
+    assert vault.store.read() == before
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("posture", ("DEFENSE", "OFFENSE"))
+def test_clear_enforced_at_store_for_each_policy(vault, mode, posture):
+    vault.turn_on(posture, mode)
+    commit(vault, "vault.load", updates={"vault_documents": [DOC]})
+    before = vault.store.read()
+    decision = check_action_permitted("clear all vault documents", GovernanceState(**before.state))
+    if not decision["permitted"] or decision["conditions"]:
+        with pytest.raises(GovernanceStoreError):
+            commit(vault, "vault.clear", updates={"vault_documents": []})
+        assert vault.store.read() == before
+        with pytest.raises(GovernanceStoreError):
+            commit(vault, "vault.clear", updates={"vault_documents": []}, operator_confirmed=True)
+        assert vault.store.read() == before
+    else:
+        assert commit(vault, "vault.clear", updates={"vault_documents": []}).state["vault_documents"] == []
+
+
+def test_high_security_clear_refused_through_cli_and_mcp(vault):
+    vault.turn_on("DEFENSE", "High Security")
+    commit(vault, "vault.load", updates={"vault_documents": [DOC]})
+    before = vault.store.read()
+    out = vault.script("vault.py", "clear", *vault.expected())
+    assert out.returncode == 1 and "trusted operator confirmation" in json.loads(out.stdout)["error"]
+    (failed, text), = vault.mcp([("vault_clear", {"expected_generation": "current"})])
+    assert failed and "trusted operator confirmation" in text
+    assert vault.store.read() == before
+
+
+def test_vault_operation_labels_cannot_disguise_bulk_clear(vault):
+    vault.turn_on("DEFENSE", "High Security")
+    commit(vault, "vault.load", updates={"vault_documents": [DOC]})
+    other = {**DOC, "name": "other"}
+    commit(vault, "vault.load", updates={"vault_documents": [DOC, other]})
+    before = vault.store.read()
+    for op in ("vault.load", "cli.vault_load", "vault.unload", "cli.vault_unload", "other.operation"):
+        with pytest.raises(GovernanceStoreError):
+            commit(vault, op, updates={"vault_documents": []})
+        assert vault.store.read() == before
+    # A named unload remains permitted as before; do not broaden policy.
+    assert commit(vault, "vault.unload", updates={"vault_documents": [DOC]}).state["vault_documents"] == [DOC]
+
+
+def test_literal_git_staging_is_not_a_vault_clear(vault):
+    vault.turn_on("DEFENSE", "High Security")
+    from scripts.pre_tool_use import _clears_vault
+    assert not _clears_vault("git add scripts/vault.py other.py")
+    assert vault.hook("Bash", {"command": "git add scripts/vault.py other.py"})[0] == "allow"
+    assert _clears_vault("git add scripts/vault.py other.py; python3 vault.py clear")
+
+
+def test_aliased_cli_invocation_cannot_skip_store_policy(vault):
+    vault.turn_on("DEFENSE", "High Security")
+    commit(vault, "vault.load", updates={"vault_documents": [DOC]})
+    before = vault.store.read()
+    alias = vault.tmp / "fixture-alias.py"
+    alias.symlink_to(ROOT / "scripts" / "vault.py")
+    result = vault.run(str(alias), "clear", *vault.expected())
+    assert result.returncode == 1
+    assert "trusted operator confirmation" in json.loads(result.stdout)["error"]
     assert vault.store.read() == before
