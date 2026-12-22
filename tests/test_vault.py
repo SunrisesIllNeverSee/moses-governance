@@ -12,7 +12,9 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "moses-governance-mcp"))
 
-from governance.engine import GovernanceState, assemble_context
+sys.path.insert(1, str(ROOT))
+
+from governance.engine import MODES, GovernanceState, assemble_context, check_action_permitted
 from governance.store import GovernanceStore, GovernanceStoreError, StaleStateError
 
 VAULT_OPERATIONS = ("vault.load", "vault.unload", "vault.clear", "cli.vault_load", "cli.vault_unload")
@@ -233,7 +235,7 @@ def test_cli_load_reload_unload_and_list(vault, script):
     out = vault.script(script, unload, "note", *stale)
     assert out.returncode == 1 and "Stale governance state" in json.loads(out.stdout)["error"]
     out = vault.script(script, unload, "nothing-by-this-name", *vault.expected())
-    assert "not found in vault" in json.loads(out.stdout)["error"]
+    assert out.returncode == 1 and "not found in vault" in json.loads(out.stdout)["error"]
     assert vault.store.read().generation == generation
 
     out = vault.script(script, unload, "note", *vault.expected())
@@ -337,3 +339,100 @@ def test_line_continuation_cannot_hide_a_second_command(vault, tail):
     vault.turn_on("SCOUT")
     command = f"python3 {shlex.quote(str(ROOT / 'scripts' / 'governance.py'))}{tail}"
     assert vault.hook("Bash", {"command": command})[0] == "deny"
+
+
+@pytest.mark.parametrize("script", ("scripts/governance.py", "scripts/vault.py",
+                                    "moses-governance-mcp/governance/engine.py"))
+def test_an_empty_file_argument_is_an_error_and_replaces_nothing(vault, script):
+    vault.turn_on()
+    commit(vault, "vault.load", updates={"vault_documents": [DOC]})
+    load = "load" if script.endswith("vault.py") else "vault_load"
+    out = vault.run(str(ROOT / script), load, "doc", "--file", "", "--state", str(vault.state_file), *vault.expected())
+    assert out.returncode != 0, out.stdout
+    assert vault.store.read().state["vault_documents"] == [DOC]
+
+
+# ── Clearing needs the confirmation the mode requires ─────────
+
+MCP_PREFIX = "mcp__plugin_moses-governance_moses-governance__"
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_clearing_asks_like_any_destructive_action(vault, mode):
+    vault.turn_on("DEFENSE", mode)
+    rule = check_action_permitted("clear all vault documents", GovernanceState(mode=mode, posture="DEFENSE"))
+    expected = "ask" if rule["conditions"] else "allow"
+    # Which modes require confirmation is the evaluator's existing rule, not the vault's.
+    if mode in ("High Security", "None (Unrestricted)"):
+        assert expected == ("ask" if mode == "High Security" else "allow")
+    script = ROOT / "scripts" / "vault.py"
+    documented = fill(next(c for c in documented_commands() if " clear " in c.split("\n")[0]), vault, vault.tmp)
+    for command in (documented, f'python3 "{script}" clear --expected-generation 0 --expected-hash x',
+                    f'cd /tmp && python3 {script} clear --expected-generation 0 --expected-hash x'):
+        decision = vault.hook("Bash", {"command": command})[0]
+        # A shell command that does more than call the plugin's script is refused outright.
+        assert decision == ("deny" if "&&" in command else expected), command
+    assert vault.hook(MCP_PREFIX + "vault_clear", {})[0] == expected
+
+
+def test_loading_and_unloading_ask_nothing_new(vault):
+    vault.turn_on("DEFENSE", "High Security")
+    script = ROOT / "scripts" / "vault.py"
+    for command in (f'python3 "{script}" load clear --content "Plain."', f'python3 "{script}" unload clear'):
+        assert vault.hook("Bash", {"command": command})[0] == "allow", command
+    for tool in ("vault_load", "vault_list"):
+        assert vault.hook(MCP_PREFIX + tool, {"name": "n", "content": "Plain."})[0] == "allow", tool
+
+
+# ── The hook against bash itself ──────────────────────────────
+
+# Records every command bash runs. PATH is empty, so nothing external runs.
+ORACLE = """PATH=/nonexistent
+set -T
+trap 'printf "%s\\0" "$BASH_COMMAND" >&3' DEBUG
+"""
+
+# Ways one line can run into the next, as typed at the end of the first.
+BREAKS = (" \\\n", "\\\n", "\t\\\n", " \\\\\n", " \\ \n", " \\\t\n", " \\\r\n", "\r\n", "\n",
+          " \\\n\\\n", " \\\n \\\n", " \\\n --a \\\n")
+# What can stand before that break.
+BEFORE = ("", " # ", " #", " x#y", " '#'", ' "#"', " \\#", " '", ' "', " \\", " \\\\", " $'a'", " $'\\''",
+          " <<E", " <<'E'", " '\\'' #", ' "\\"" #', ' "a\n" #', " 'a\n# ' ", " ;#", " `#`", " --state=#")
+AFTER = ("--probe", "  --probe", "\t--probe", "probe", "--probe\nprobe", "--probe # x \\\nprobe",
+         "E\nprobe", "--probe '\nprobe")
+
+
+def bash_commands(command, cwd):
+    read, write = os.pipe()
+    try:
+        subprocess.run(["bash", "--noprofile", "--norc", "-c",
+                        f"exec 3>&{write}\n{ORACLE}{command}"], cwd=cwd, pass_fds=(write,),
+                       stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
+    finally:
+        os.close(write)
+    with os.fdopen(read, "rb") as stream:
+        return [part for part in stream.read().split(b"\0") if part]
+
+
+def test_the_oracle_sees_a_hidden_second_command(tmp_path):
+    assert len(bash_commands("cat /dev/null # \\\n--probe", tmp_path)) == 2
+    assert len(bash_commands("cat /dev/null \\\n--probe", tmp_path)) == 1
+
+
+def test_hook_never_allows_what_bash_runs_as_more_than_one_command(tmp_path):
+    from scripts.pre_tool_use import _tool_action
+    heads = ("cat /dev/null", f'python3 "{ROOT}/scripts/governance.py" vault_list',
+             'python3 "${CLAUDE_PLUGIN_ROOT}/scripts/governance.py" set_state')
+    allowed, hidden = 0, []
+    for head in heads:
+        for before in BEFORE:
+            for end in BREAKS:
+                for after in AFTER:
+                    command = head + before + end + after
+                    if _tool_action("Bash", {"command": command})[0]:
+                        continue  # refused or checked as a write
+                    allowed += 1
+                    if len(bash_commands(command, tmp_path)) > 1:
+                        hidden.append(command)
+    assert not hidden, f"{len(hidden)} allowed, e.g. {hidden[:5]!r}"
+    assert allowed > 50  # honest continuations are still recognised

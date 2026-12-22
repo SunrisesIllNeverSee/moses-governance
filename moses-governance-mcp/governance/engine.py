@@ -624,7 +624,7 @@ if __name__ == "__main__":
         if "vault_documents" not in s:
             s["vault_documents"] = []
         # Read content from file if --file provided, else use --content
-        content = read_vault_file(args.file) if args.file else args.content
+        content = read_vault_file(args.file) if args.file is not None else args.content
         # Remove existing entry with same name before adding
         s["vault_documents"] = [d for d in s["vault_documents"] if d.get("name") != args.name]
         s["vault_documents"].append({"name": args.name, "category": args.category, "content": content})

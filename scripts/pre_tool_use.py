@@ -58,16 +58,25 @@ def _sed_is_read_only(args: list[str]) -> bool:
 
 
 # A line continued onto the next --option, as the slash commands write them. Any
-# other backslash-newline is left alone: after "\\" or inside a comment the next
-# line is a separate command.
+# other backslash-newline is left alone, so the newline stays visible below and
+# the command is not treated as a single one.
 _CONTINUATION = re.compile(r"(?<=[ \t])\\\n(?=[ \t]*--[a-z])")
 
 
 def _one_line(command: str, root: str) -> str:
-    """Resolve the plugin-root variable and join continued option lines."""
-    command = command.replace("${CLAUDE_PLUGIN_ROOT}", root).replace("$CLAUDE_PLUGIN_ROOT", root)
-    return _CONTINUATION.sub(" ", command)
+    """Resolve the plugin-root variable and join continued option lines.
 
+    A comment cannot be continued, and telling a comment from a quoted "#" means
+    parsing the shell, so a command with any "#" is not joined."""
+    joinable = "#" not in command
+    command = command.replace("${CLAUDE_PLUGIN_ROOT}", root).replace("$CLAUDE_PLUGIN_ROOT", root)
+    return _CONTINUATION.sub(" ", command) if joinable else command
+
+
+# Clearing the vault removes every document. Saying so in the action lets the
+# mode's existing rules for destructive actions apply to it.
+_CLEARS_VAULT = " (clear all vault documents)"
+_VAULT_CLEAR_COMMAND = re.compile(r"""\bvault\.py["']?\s+["']?clear\b""")
 
 _ASK_LOOSEN = "__ask_operator_loosen__"
 _ASK_ARCHIVE = "__ask_operator_archive__"
@@ -257,6 +266,8 @@ def _tool_action(tool_name: str, tool_input: dict) -> tuple[bool, str]:
         # an install path such as /private/tmp/... or ~/send/... must not trip the
         # keyword rules (e.g. "private" -> sensitive data), so show the variable form.
         shown = command.replace(root, "${CLAUDE_PLUGIN_ROOT}")
+        if _VAULT_CLEAR_COMMAND.search(command):
+            shown += _CLEARS_VAULT
         if re.search(r"[;|&<>`$\n]", command):
             return True, f"write/update governance state via shell action: {shown}"
         try:
@@ -307,6 +318,8 @@ def _tool_action(tool_name: str, tool_input: dict) -> tuple[bool, str]:
         leaf = name.rsplit("__", 1)[-1]
         verb = "delete" if leaf.startswith(("delete", "remove")) else "write/update"
         return True, f"{verb} a file via {tool_name}"
+    if own_server and leaf == "vault_clear":
+        return True, f"write/update governance state via {tool_name}{_CLEARS_VAULT}"
     writes = {"bash", "apply_patch", "edit", "write", "create", "delete", "move", "rename"}
     if name in writes or name.startswith("mcp__"):
         return True, f"write/update governance state via {json.dumps({'tool_name': tool_name, 'tool_input': tool_input}, ensure_ascii=False)}"

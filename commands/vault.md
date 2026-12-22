@@ -59,7 +59,7 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/governance.py" vault_load "[NAME]" \
   --expected-hash [STATE_HASH]
 ```
 
-Put anything longer, or with several lines, quotes or shell characters, in a file and use `--file`. Loading a name that is already loaded replaces that document. A file that cannot be read is an error. Size is not limited, so keep documents short: their full text goes into the model's context.
+Put anything longer, or with several lines, quotes or shell characters, in a file and use `--file`. A `#` anywhere in the multi-line command (including the file path) gets it refused. Loading a name that is already loaded replaces that document. A file that cannot be read is an error. Size is not limited, so keep documents short: their full text goes into the model's context.
 
 3. Confirm the returned generation, state hash, and vault count. The committed transition is recorded in the shared history.
 
@@ -84,6 +84,8 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/vault.py" clear \
   --expected-generation [GENERATION] \
   --expected-hash [STATE_HASH]
 ```
+
+Modes that require confirmation for destructive actions ask the user before clearing.
 
 Confirm how many documents were cleared.
 

@@ -122,15 +122,15 @@ Set HOW the agent operates within its mode.
 
 ### Vault Context Injection
 
-Load governance documents directly into the agent's operating context.
+Store governance documents with the governance state. A load needs a name and a file or a short line of text.
 
 ```bash
-/vault load compliance-framework.md
-/vault load risk-policy.md
-/vault load persona-spec.md
+/vault load compliance compliance-framework.md
+/vault load risk risk-policy.md
+/vault load persona persona-spec.md
 ```
 
-Whatever you load becomes constitutional context. Protocols, personas, compliance frameworks. Injected, not optional.
+Loaded documents are returned under `vault_context` by the MCP tool `govern_assemble_context`. They are not added to prompts automatically.
 
 ### Cryptographic Audit Trail
 

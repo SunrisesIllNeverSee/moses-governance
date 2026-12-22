@@ -55,7 +55,7 @@ def load_document(name: str, category: str = "general", content: str = "", file_
         s["vault_documents"] = []
 
     # Read from file if provided
-    if file_path:
+    if file_path is not None:
         content = read_vault_file(file_path)
 
     # Remove existing with same name, then add
@@ -154,6 +154,8 @@ if __name__ == "__main__":
         elif args.command == "unload":
             result = unload_document(args.name, args.state, args.expected_generation, args.expected_hash)
             print(json.dumps(result))
+            if "error" in result:
+                raise SystemExit(1)
 
         elif args.command == "list":
             docs = list_documents(args.state)

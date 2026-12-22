@@ -140,6 +140,8 @@ def clear_active(state_path: str | Path) -> None:
 
 def read_vault_file(path: str) -> str:
     """The text of a document named with --file. A wrong path is an error, never an empty document."""
+    if not path:
+        raise GovernanceStoreError("--file needs the path of a document.")
     source = Path(os.path.expandvars(path)).expanduser()
     try:
         return source.read_text(encoding="utf-8")
