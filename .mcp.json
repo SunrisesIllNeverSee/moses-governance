@@ -2,8 +2,7 @@
   "mcpServers": {
     "moses-governance": {
       "command": "python3",
-      "args": ["server.py"],
-      "cwd": "./moses-governance-mcp"
+      "args": ["${CLAUDE_PLUGIN_ROOT}/moses-governance-mcp/server.py"]
     }
   }
 }
