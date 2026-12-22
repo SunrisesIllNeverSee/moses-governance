@@ -19,9 +19,13 @@ def main() -> int:
     state = default_state_path()
     if sys.argv[1:] == ["notice"]:
         notice = governance_home() / NOTICE_NAME
-        if notice.is_file():
-            print(notice.read_text(encoding="utf-8").strip())
-            notice.replace(notice.with_name(notice.name + ".shown"))
+        claimed = notice.with_name(notice.name + ".shown")
+        try:  # claim first: only one of several starting sessions reports it
+            notice.rename(claimed)
+        except FileNotFoundError:
+            pass
+        else:
+            print(claimed.read_text(encoding="utf-8").strip())
         if not state.exists() and not state.with_suffix(state.suffix + ".sqlite3").exists() and is_marked_active(state):
             print(missing_state_message())
         return 0

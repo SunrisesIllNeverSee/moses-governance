@@ -8,6 +8,12 @@ PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pw
 # Mirrors governance/location.py for the case where python3 cannot run
 # (tests/test_install_upgrade.py keeps the two in step).
 MARKERS="${MOSES_GOVERNANCE_HOME:-$HOME/.moses-governance}"
+case "$MARKERS" in  # relative means relative to the home folder, never the cwd
+    /*) ;;
+    "~") MARKERS="$HOME" ;;
+    "~/"*) MARKERS="$HOME/${MARKERS#??}" ;;
+    *) MARKERS="$HOME/$MARKERS" ;;
+esac
 if [ -n "${MOSES_GOVERNANCE_DATA_DIR:-}" ]; then
     STATE="${MOSES_GOVERNANCE_DATA_DIR}/governance_state.json"
 else

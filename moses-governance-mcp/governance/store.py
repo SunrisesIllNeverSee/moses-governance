@@ -144,6 +144,13 @@ class GovernanceStore:
         self.data_root = self.state_path.parent.resolve()
         self.db_path = self.state_path.with_suffix(self.state_path.suffix + ".sqlite3")
 
+    def _ledger_path(self) -> Path:
+        """The ledger the hooks and CLI write, so every caller checks that one."""
+        from .audit import default_ledger_path
+        if os.environ.get("MOSES_GOVERNANCE_AUDIT_FILE") and not os.environ.get("MOSES_GOVERNANCE_DATA_DIR"):
+            return default_ledger_path()
+        return self.data_root / "audit_ledger.jsonl"
+
     def exists(self) -> bool:
         """False before governance is first set up. Reading never creates a
         store (a store switches on the SCOUT default); only a write does.
@@ -355,8 +362,9 @@ class GovernanceStore:
             # scripts, and hooks that commit state) receives identical checks.
             from .audit import AuditLedger, prepare_ledger
             from .engine import GovernanceState, check_action_permitted
-            prepare_ledger(self.data_root / "audit_ledger.jsonl")
-            audit = AuditLedger(self.data_root / "audit_ledger.jsonl").verify_integrity()
+            ledger = self._ledger_path()
+            prepare_ledger(ledger)
+            audit = AuditLedger(ledger).verify_integrity()
             if not audit.get("valid"):
                 raise CorruptStoreError(f"Audit ledger verification failed: {audit.get('reason', 'unknown error')}")
             control_plane_operations = {"govern.set_mode", "govern.set_posture", "govern.set_role", "cli.set_state"}

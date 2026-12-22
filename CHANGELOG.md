@@ -14,17 +14,21 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versio
 - On a fresh install `governance_store.py status` reports the `generation` and `state_hash` that the first `/govern` needs.
 - The MCP server now names the missing Python package and the install command instead of only closing the connection.
 - Server, manifest and package versions agree.
+- The MCP server writes the same audit ledger as the hooks and command-line scripts, including when `MOSES_GOVERNANCE_AUDIT_FILE` is set.
+- A relative `MOSES_GOVERNANCE_HOME` is relative to your home folder, not to whichever folder a process started in.
+- The hook protects the governance records under both their configured paths and the paths that symlinks resolve to.
 
 ### Upgrading
-- On first run, earlier settings are copied (never moved) into the new folder, from this install, from the stores earlier versions recorded as active, or from other installed version folders. If several differ, the most recently changed usable one is used and the session start says so.
+- On first run, earlier settings are copied (never moved) into the new folder. This install, the stores earlier versions recorded as active and other installed version folders are all compared, and the most recently changed usable one is used. The session start says so.
+- A link to a governance file is copied as the file's contents. An audit ledger that already failed verification is carried over unchanged and reported.
 - State files that earlier releases shipped in the repository are not treated as your settings.
-- If governance was on but its state cannot be found or does not verify, protected actions stay blocked and the message gives the command that turns governance off.
+- If a store that is missing, unreadable or fails verification is newer than every usable one (or there is no usable one), protected actions stay blocked and the message gives the command that turns governance off. A missing store is dated by its activation record. Older missing or unusable stores are only listed.
 
 ### Compatibility
-- `MOSES_GOVERNANCE_DATA_DIR`, `MOSES_GOVERNANCE_STATE_FILE` and `MOSES_GOVERNANCE_AUDIT_FILE` work as before.
+- `MOSES_GOVERNANCE_DATA_DIR`, `MOSES_GOVERNANCE_STATE_FILE` and `MOSES_GOVERNANCE_AUDIT_FILE` keep their precedence. The MCP server now honours `MOSES_GOVERNANCE_AUDIT_FILE`, which it ignored before.
 - An older version that is still installed (for example under another Claude configuration folder) keeps using its own copy. Changes made there are not seen by 1.2.3, and the reverse.
 - Settings held only by a 1.1.0 install under a different marketplace name or configuration folder are not found automatically. Set them again with `/govern`.
-- Rolling back: install the earlier version again. Its own folder is unchanged, so it has the settings it had at the time of the upgrade. Changes made under 1.2.3 stay in `~/.moses-governance/data`; to use them with 1.2.2, set `MOSES_GOVERNANCE_STATE_FILE` to `governance_state.json` and `MOSES_GOVERNANCE_AUDIT_FILE` to `audit_ledger.jsonl` in that folder. The command-line scripts and MCP server honour both; the 1.2.2 session banners still read the plugin folder.
+- Rolling back: install the earlier version again. Its own folder is unchanged, so it has the settings it had at the time of the upgrade. Changes made under 1.2.3 stay in `~/.moses-governance/data`; to use them with 1.2.2, set `MOSES_GOVERNANCE_STATE_FILE` to `governance_state.json` and `MOSES_GOVERNANCE_AUDIT_FILE` to `audit_ledger.jsonl` in that folder. The 1.2.2 hooks and command-line scripts use both. Its MCP server uses only the state variable and writes its ledger beside that file, which is the same ledger here. The 1.2.2 session banners still read the plugin folder.
 
 ## [1.2.2] - 2026-11-30
 

@@ -431,3 +431,170 @@ def test_one_server_per_way_of_loading():
     assert "${CLAUDE_PLUGIN_ROOT}/" in plugin["mcpServers"]["moses-governance"]["args"][0]
     assert "${CLAUDE_PROJECT_DIR:-.}/" in project["mcpServers"]["moses-governance"]["args"][0]
     assert "hooks" not in plugin  # hooks/hooks.json loads by itself
+
+
+def test_a_newer_missing_store_is_not_replaced_by_an_older_looser_one(machine):
+    looser = machine.install("1.2.1", marketplace="one")
+    machine.configure(state_of(looser), "OFFENSE")
+    stricter = machine.install("1.2.2", marketplace="two")
+    machine.configure(state_of(stricter), "SCOUT")
+    shutil.rmtree(state_of(stricter).parent)
+    root = machine.install("1.2.3", marketplace="three")
+    assert machine.hook(root)[0] == "deny"
+    assert not (machine.data / "governance_state.json").exists()
+
+
+def test_a_stale_record_does_not_lock_out_a_newer_store(machine):
+    gone = machine.install("1.2.0", marketplace="one")
+    machine.configure(state_of(gone), "SCOUT")
+    shutil.rmtree(state_of(gone).parent)
+    current = machine.install("1.2.2")
+    machine.configure(state_of(current), "DEFENSE")
+    for marker in machine.gov.glob("active-*"):  # only the old record is left
+        if marker.read_text() == str(state_of(current)):
+            marker.unlink()
+    root = machine.install("1.2.3")
+    assert machine.hook(root)[0] == "allow"
+    assert machine.status(root)["state"]["posture"] == "DEFENSE"
+    assert str(state_of(gone)) in machine.session_start(root)
+
+
+def test_a_newer_store_elsewhere_beats_this_folders_older_one(machine):
+    root = machine.install("1.2.3")
+    machine.configure(state_of(root), "OFFENSE", mode="Research")  # this folder, older
+    other = machine.install("1.2.2", marketplace="other")
+    machine.configure(state_of(other), "SCOUT")
+    assert machine.status(root)["state"]["posture"] == "SCOUT"
+
+
+def _link_out(machine, path: Path) -> Path:
+    outside = machine.tmp / "outside" / path.name
+    outside.parent.mkdir(exist_ok=True)
+    shutil.move(path, outside)
+    os.symlink(outside, path)
+    return outside
+
+
+def test_linked_governance_files_are_copied_as_contents(machine):
+    old = machine.install("1.2.2")
+    machine.configure(state_of(old), "DEFENSE")
+    folder = state_of(old).parent
+    (folder / "proposals" / "pending").mkdir(parents=True, exist_ok=True)
+    (folder / "proposals" / "pending" / "p.json").write_text("{}")
+    for name in ("audit_ledger.jsonl", "constitution.json", "proposals"):
+        _link_out(machine, folder / name)
+    history = (folder / "audit_ledger.jsonl").read_bytes()
+    root = machine.install("1.2.3")
+    assert machine.status(root)["state"]["posture"] == "DEFENSE"
+    for name in ("audit_ledger.jsonl", "constitution.json", "proposals/pending/p.json"):
+        assert (machine.data / name).is_file() and not (machine.data / name).is_symlink(), name
+    assert (machine.data / "audit_ledger.jsonl").read_bytes() == history
+
+
+@pytest.mark.parametrize("name", ["audit_ledger.jsonl", "constitution.json"])
+def test_a_broken_link_to_a_governance_file_blocks(machine, name):
+    old = machine.install("1.2.2")
+    machine.configure(state_of(old), "DEFENSE")
+    _link_out(machine, state_of(old).parent / name).rename(machine.tmp / "unmounted")
+    root = machine.install("1.2.3")
+    decision, reason = machine.hook(root)
+    assert decision == "deny" and name in reason
+    assert not (machine.data / "governance_state.json").exists()
+
+
+def test_an_already_damaged_ledger_is_carried_unchanged_and_reported(machine):
+    old = machine.install("1.2.2")
+    machine.configure(state_of(old), "DEFENSE")
+    ledger = state_of(old).parent / "audit_ledger.jsonl"
+    ledger.write_bytes(ledger.read_bytes() + b"not json\n")
+    root = machine.install("1.2.3")
+    assert "failed verification" in machine.session_start(root)
+    assert (machine.data / "audit_ledger.jsonl").read_bytes() == ledger.read_bytes()
+    assert machine.status(root)["state"]["posture"] == "DEFENSE"
+
+
+@pytest.mark.parametrize("linked", ["home", "data", "database"])
+def test_hook_protects_both_spellings_of_linked_records(machine, linked):
+    root = machine.install("1.2.3")
+    machine.configure(machine.data / "governance_state.json", "OFFENSE", mode="None (Unrestricted)")
+    database = machine.data / "governance_state.json.sqlite3"
+    target = {"home": machine.gov, "data": machine.data, "database": database}[linked]
+    outside = machine.tmp / "volume" / target.name
+    outside.parent.mkdir()
+    shutil.move(target, outside)
+    os.symlink(outside, target)
+    real = outside if linked == "database" else outside / database.relative_to(target)
+    assert machine.hook(root)[0] == "allow"  # an ordinary write is fine in this posture
+    for path in (database, real):
+        assert machine.hook(root, "Write", file_path=str(path), content="x")[0] == "deny", path
+
+
+def test_hook_protects_an_overridden_ledger(machine):
+    root = machine.install("1.2.3")
+    real = machine.tmp / "volume"
+    real.mkdir()
+    os.symlink(real, machine.tmp / "logs")
+    env = machine.env(MOSES_GOVERNANCE_AUDIT_FILE=str(machine.tmp / "logs" / "ledger.jsonl"))
+    for folder in (machine.tmp / "logs", real):
+        for name in ("ledger.jsonl", "ledger.segment-20260101T000000Z.jsonl"):
+            assert machine.hook(root, env=env, file_path=str(folder / name), content="x")[0] == "deny"
+    assert machine.hook(root, env=env, file_path=str(real / "notes.txt"), content="x")[0] == "allow"
+
+
+@pytest.mark.parametrize("data_dir", [False, True])
+def test_mcp_writes_the_same_ledger_as_the_hooks(machine, data_dir):
+    root = machine.install("1.2.3")
+    configured = machine.tmp / "own" / "ledger.jsonl"
+    env = machine.env(MOSES_GOVERNANCE_AUDIT_FILE=str(configured),
+                      **({"MOSES_GOVERNANCE_DATA_DIR": str(machine.tmp / "iso")} if data_dir else {}))
+    machine.mcp(root, ("tools/call", {"name": "audit_log", "arguments": {
+        "component": "c", "action": "a", "detail": {}}}), env=env)
+    used = machine.tmp / "iso" / "audit_ledger.jsonl" if data_dir else configured
+    assert '"component": "c"' in used.read_text()
+    assert configured.exists() is not data_dir
+
+
+def test_a_relative_home_is_the_same_from_every_folder(machine):
+    root = machine.install("1.2.3")
+    env = machine.env(MOSES_GOVERNANCE_HOME="./governance")
+    paths = []
+    for name in ("a", "b"):
+        (machine.tmp / name).mkdir()
+        out = subprocess.run([sys.executable, str(root / "scripts" / "governance_paths.py")], env=env,
+                             cwd=machine.tmp / name, capture_output=True, text=True, timeout=60)
+        paths.append(Path(out.stdout.splitlines()[0]))
+    assert paths[0] == paths[1] == machine.home / "governance" / "data" / "governance_state.json"
+    tools = machine.tmp / "bin"
+    tools.mkdir()
+    for name in ("sh", "dirname", "ls"):
+        os.symlink(shutil.which(name), tools / name)
+    paths[0].parent.mkdir(parents=True)
+    paths[0].write_text("{}")
+    out = subprocess.run([shutil.which("sh"), str(root / "hooks" / "pre-execute.sh")], input="{}", text=True,
+                         env={**env, "PATH": str(tools)}, cwd=machine.tmp / "a", capture_output=True, timeout=60)
+    assert out.returncode == 2
+
+
+def test_losing_the_race_for_the_migration_notice_is_harmless(machine):
+    old = machine.install("1.2.2")
+    machine.configure(state_of(old), "DEFENSE")
+    root = machine.install("1.2.3")
+    machine.status(root)
+    script = str(root / "scripts" / "governance_paths.py")
+    # A second session runs completely while the first is reading the notice.
+    code = ("import pathlib,runpy,subprocess,sys\n"
+            "script=sys.argv[1]\n"
+            "read=pathlib.Path.read_text\n"
+            "def racing(self,*a,**k):\n"
+            "    text=read(self,*a,**k)\n"
+            "    if self.name.startswith('migration-notice'):\n"
+            "        other=subprocess.run([sys.executable,script,'notice'],capture_output=True,text=True)\n"
+            "        assert other.returncode==0, other.stderr\n"
+            "        print(other.stdout,end='')\n"
+            "    return text\n"
+            "pathlib.Path.read_text=racing\n"
+            "sys.argv=sys.argv[1:]+['notice']\n"
+            "runpy.run_path(sys.argv[0],run_name='__main__')\n")
+    out = machine.run([sys.executable, "-c", code, script])
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.count("carried your existing state over") == 1

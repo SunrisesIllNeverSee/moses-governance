@@ -48,6 +48,7 @@ from governance.engine import (
 )
 from governance.audit import (
     AuditLedger,
+    default_ledger_path,
     hash_governance_state,
     hash_conversation,
     format_for_onchain,
@@ -106,8 +107,7 @@ def _commit_state(session_id: str, operation: str, updates: dict, expected_gener
 def _get_ledger(session_id: str) -> AuditLedger:
     """Return existing AuditLedger or create one for session_id."""
     if session_id not in _ledgers:
-        ledger_path = DATA_DIR / "audit_ledger.jsonl"
-        _ledgers[session_id] = AuditLedger(ledger_path)
+        _ledgers[session_id] = AuditLedger(default_ledger_path())
     return _ledgers[session_id]
 
 

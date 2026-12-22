@@ -16,7 +16,7 @@ try:
     from governance.engine import GovernanceState, check_action_permitted  # noqa: E402
     from governance.store import GovernanceStore, GovernanceStoreError, is_marked_active  # noqa: E402
     from governance.audit import AuditLedger, default_ledger_path, prepare_ledger  # noqa: E402
-    from governance.location import governance_home, missing_state_message  # noqa: E402
+    from governance.location import governance_home_as_named, missing_state_message  # noqa: E402
 except Exception as _import_error:  # pragma: no cover - exercised only on broken installs
     # Never crash open: tell the shell wrapper to block (it allows only when
     # governance was never configured).
@@ -90,7 +90,8 @@ def _touches_plugin_files(command: str) -> bool:
                 return False
     lowered = command.lower()
     return (str(ROOT).lower() in lowered or "moses-gov" in lowered
-            or str(governance_home()).lower() in lowered or "moses_governance_home" in lowered
+            or any(str(p).lower() in lowered for p in _governance_paths()[0])
+            or "moses_governance_home" in lowered
             or "governance_state" in lowered or "audit_ledger" in lowered)
 # This plugin's own MCP server, as Claude Code and other hosts name it.
 _OWN_MCP_PREFIXES = ("mcp__plugin_moses-governance_moses-governance__", "mcp__moses-governance__",
@@ -130,16 +131,55 @@ def _own_script(words: list[str], name: str, subcommands: set[str]) -> bool:
     return target == (ROOT / "scripts" / name).resolve()
 
 
-def _protected_bases() -> list[Path]:
-    bases = [(ROOT / rel).resolve() for rel in _PROTECTED]
-    bases.append(governance_home())  # holds the shared state, ledger and records
+def _both(path: str | Path) -> list[Path]:
+    """A path as named and as it resolves, so neither spelling gets past."""
+    named = Path(os.path.abspath(os.path.expanduser(os.path.expandvars(str(path)))))
+    try:
+        return [named, named.resolve()]
+    except (OSError, RuntimeError):
+        return [named]
+
+
+def _governance_paths() -> tuple[list[Path], list[Path]]:
+    """(folders and files that hold governance records, ledgers whose rotated
+    segments sit beside them), each as named and as resolved."""
+    home = governance_home_as_named()
+    named: list = [home]
+    folders: list = [home / "data"]
+    ledgers: list = []
     data_dir = os.environ.get("MOSES_GOVERNANCE_DATA_DIR")
     if data_dir:
-        bases.append(Path(os.path.expandvars(data_dir)).expanduser().resolve())
+        named.append(data_dir)
+        folders.append(data_dir)
+    state = os.environ.get("MOSES_GOVERNANCE_STATE_FILE")
+    states = [state] if state else []
+    audit_file = os.environ.get("MOSES_GOVERNANCE_AUDIT_FILE")
+    if audit_file:
+        ledgers.append(audit_file)
+    states += [Path(os.path.expanduser(os.path.expandvars(str(f)))) / "governance_state.json" for f in folders]
+    for item in states:
+        database = f"{item}.sqlite3"
+        named += [item, database, f"{database}-wal", f"{database}-shm"]
+        # A linked database keeps its write-ahead files beside the target.
+        real = os.path.realpath(os.path.expanduser(os.path.expandvars(database)))
+        named += [f"{real}-wal", f"{real}-shm"]
+    named += folders
+    for folder in folders:  # linked ledgers, segments, constitution, proposals
+        root = Path(os.path.expanduser(os.path.expandvars(str(folder))))
+        for current, directories, files in os.walk(root):
+            named += [os.path.join(current, n) for n in directories + files
+                      if os.path.islink(os.path.join(current, n))]
+    for ledger in ledgers:
+        named += [ledger, f"{ledger}.lock", f"{ledger}.format"]
+    return ([p for item in named for p in _both(item)], [p for item in ledgers for p in _both(item)])
+
+
+def _protected_bases() -> list[Path]:
+    bases = [(ROOT / rel).resolve() for rel in _PROTECTED]
     configured = os.environ.get("MOSES_GOVERNANCE_STATE_FILE")
     if configured:
-        bases.append(Path(os.path.expandvars(configured)).expanduser().resolve().parent)
-    return bases
+        bases += [p.parent for p in _both(configured)]
+    return bases + _governance_paths()[0]
 
 
 _PATH_KEYS = {"file_path", "path", "notebook_path", "target", "destination", "source", "filename", "paths",
@@ -166,15 +206,15 @@ def _protected_path(tool_input: dict) -> str:
     Only absolute (or ~) paths are checked: relative paths in MCP tools usually
     belong to a remote repository, not to this machine's plugin folder."""
     bases = _protected_bases()
+    ledgers = _governance_paths()[1]
     for value in _path_strings(tool_input):
         if not (value.startswith("/") or value.startswith("~") or value.startswith("$")):
             continue
-        try:
-            target = Path(os.path.expandvars(value)).expanduser().resolve()
-        except (OSError, RuntimeError):
-            return value
-        for base in bases:
-            if target == base or base in target.parents:
+        for target in _both(value):
+            if any(target == base or base in target.parents for base in bases):
+                return value
+            if any(target.parent == ledger.parent and target.name.startswith(ledger.stem + ".")
+                   for ledger in ledgers):
                 return value
     return ""
 

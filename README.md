@@ -48,7 +48,7 @@ Governance is opt-in: nothing is enforced until you run `/govern <mode>`. Run `/
 
 ## Where Your Settings Live
 
-State, audit ledger and proposals are kept in `~/.moses-governance/data/`, outside the plugin, so updating or reinstalling the plugin keeps them. Every Claude configuration folder that uses the same home directory shares them. Set `MOSES_GOVERNANCE_HOME` to move the folder. The first run after upgrading copies your earlier settings there; see the [changelog](CHANGELOG.md) for upgrade and rollback notes.
+State, audit ledger and proposals are kept in `~/.moses-governance/data/`, outside the plugin, so updating or reinstalling the plugin keeps them. Every Claude configuration folder that uses the same home directory shares them. Set `MOSES_GOVERNANCE_HOME` to move the folder; a relative value is relative to your home folder. The first run after upgrading copies your earlier settings there; see the [changelog](CHANGELOG.md) for upgrade and rollback notes.
 
 ## Three Governed Agents, Ready to Deploy
 

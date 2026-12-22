@@ -17,6 +17,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "moses-governance-mcp"))
+from governance.audit import default_ledger_path  # noqa: E402
 from governance.store import GovernanceStore
 from datetime import datetime, timezone
 
@@ -38,7 +39,7 @@ MOSES_ANCHOR = hashlib.sha256(
 # ─── Paths ───────────────────────────────────────────────────────────────────
 
 _store = GovernanceStore()
-LEDGER_PATH = str(_store.data_root / "audit_ledger.jsonl")
+LEDGER_PATH = str(default_ledger_path())
 LINEAGE_PATH = str(_store.data_root / "lineage.json")
 STATE_PATH = str(_store.state_path)
 

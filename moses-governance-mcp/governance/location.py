@@ -44,8 +44,21 @@ def plugin_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
+def governance_home_as_named() -> Path:
+    """The home folder as configured, symlinks not followed. A relative
+    MOSES_GOVERNANCE_HOME is relative to the user's home folder, never to the
+    working directory, so every process finds the same folder
+    (hooks/pre-execute.sh does the same)."""
+    value = os.environ.get("MOSES_GOVERNANCE_HOME") or "~/.moses-governance"
+    if value == "~" or value.startswith("~/"):
+        value = value[2:]
+    elif os.path.isabs(value):
+        return Path(value)
+    return Path.home() / value
+
+
 def governance_home() -> Path:
-    return Path(os.path.expanduser(os.environ.get("MOSES_GOVERNANCE_HOME") or "~/.moses-governance")).resolve()
+    return governance_home_as_named().resolve()
 
 
 def stable_state_path() -> Path:
@@ -86,6 +99,10 @@ def _has_store(state: Path) -> bool:
     return state.exists() or _db(state).exists()
 
 
+def _dangling(path: Path) -> bool:
+    return path.is_symlink() and not path.exists()
+
+
 def ensure_stable_store() -> Path:
     """Return the shared state path, first carrying over an earlier store if
     this is the first run that looks for one. Never creates a new store."""
@@ -101,7 +118,7 @@ def ensure_stable_store() -> Path:
         # than refill it from an older, possibly looser copy.
         return is_marked_active(state) and not (home / _BLOCKED).exists()
 
-    if settled() or not (any(_tiers(state)) or (home / _BLOCKED).exists()):
+    if settled() or not (_candidates(state) or (home / _BLOCKED).exists()):
         return state
     home.mkdir(parents=True, exist_ok=True)
     with (home / ".migrate.lock").open("a+") as lock:
@@ -119,17 +136,20 @@ def ensure_stable_store() -> Path:
 
 # -- finding earlier stores ---------------------------------------------------
 
-def _record_paths(state: Path) -> list[Path]:
+def _records(state: Path) -> dict[Path, float]:
     """State paths that earlier versions recorded as active. Only a plugin's own
-    default location counts; custom and test paths are left alone."""
-    found = []
+    default location counts; custom and test paths are left alone. The value is
+    when the record was last written: the last time that store is known to
+    have existed."""
+    found: dict[Path, float] = {}
     for marker in sorted(governance_home().glob("active-*")):
         try:
             path = Path(marker.read_text(encoding="utf-8").strip())
+            written = marker.stat().st_mtime
         except (OSError, UnicodeDecodeError):
             continue
         if path != state and path.parts[-3:] == ("moses-governance-mcp", "data", STATE_NAME):
-            found.append(path)
+            found[path] = max(written, found.get(path, 0.0))
     return found
 
 
@@ -177,6 +197,8 @@ def _is_pristine(state: Path) -> bool:
 
 
 def _chosen_by_user(state: Path) -> bool:
+    if _dangling(_db(state)) or _dangling(state) or _dangling(state.parent):
+        return True  # a broken link is a problem to report, not an empty folder
     if _db(state).exists():
         return not _is_pristine(state)
     return state.is_file() and not _is_shipped(state)
@@ -191,59 +213,81 @@ def _pick_in_root(root: Path) -> Path | None:
     return mcp if _chosen_by_user(mcp) else None
 
 
-def _tiers(state: Path):
-    """Candidate stores, best source first. Lazy, so callers can stop early."""
-    root = plugin_root()
-    own = _mcp_state(root)
-    yield [own] if _db(own).exists() and _chosen_by_user(own) else []
-    yield _record_paths(state)
-    yield [p for p in map(_pick_in_root, _sibling_roots()) if p]
-    yield [p for p in (_legacy_state(root), own) if _chosen_by_user(p)][:1]
+def _candidates(state: Path) -> dict[Path, float | None]:
+    """Every earlier store from every source, with the time of its activation
+    record if it has one. The order only breaks ties."""
+    records = _records(state)
+    found: dict[Path, float | None] = {}
+    for path in (_pick_in_root(plugin_root()), *records, *map(_pick_in_root, _sibling_roots())):
+        if path is not None:
+            found.setdefault(path, records.get(path))
+    return found
 
 
 # -- copying ------------------------------------------------------------------
 
-def _copy_tree(source: Path, target: Path, skip=lambda name: False) -> None:
-    if not source.is_dir():
+_GOVERNANCE_FILES = frozenset({STATE_NAME, "constitution.json", "core_principles.json",
+                               "amendments.jsonl", "lineage.json", "audit_default.jsonl"})
+
+
+def _copy_tree(source: Path, target: Path, skip=lambda name: False, relative: Path = Path()) -> None:
+    """Copy a data folder. A link to a governance file is copied as its
+    contents; a broken or unreadable one stops the copy. Other links are left."""
+    if not (source / relative).is_dir():
         return
-    for path in sorted(source.rglob("*")):
-        rel = path.relative_to(source)
-        name = path.name
-        if path.is_symlink() or not path.is_file() or skip(name):
-            continue
+    for path in sorted((source / relative).iterdir()):
+        rel, name = relative / path.name, path.name
         if name in {".gitkeep", "hook_errors.log"} or name.startswith(f".{STATE_NAME}") \
-                or name.startswith(STATE_NAME + ".sqlite3") or name.endswith(".lock"):
+                or name.startswith(STATE_NAME + ".sqlite3") or name.endswith(".lock") or skip(name):
             continue
-        (target / rel).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(path, target / rel)
+        known = rel.parts[0] == "proposals" or name in _GOVERNANCE_FILES or name.startswith("audit_ledger")
+        if path.is_symlink() and not known:
+            continue
+        if path.is_dir():
+            _copy_tree(source, target, skip, rel)
+        elif path.is_file():
+            (target / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, target / rel)
+        elif known:
+            raise OSError(f"{rel} is a broken link or not a regular file")
 
 
-def _stage(source: Path, stage: Path) -> tuple[float, str | None]:
+def _changed_on_disk(source: Path) -> float:
+    db = _db(source)
+    times = [0.0]
+    for path in (db, db.with_name(db.name + "-wal"), source):
+        try:
+            times.append(path.lstat().st_mtime)
+        except OSError:
+            pass
+    return max(times)
+
+
+def _stage(source: Path, stage: Path) -> tuple[float, str | None, str | None]:
     """Copy one store into ``stage`` and verify the copy.
-    Returns (time it last changed, problem or None)."""
-    from .audit import _ledger_lock
+    Returns (time it last changed, problem or None, note or None)."""
+    from .audit import AuditLedger, _ledger_lock
     from .store import GovernanceStore
 
-    changed = source.stat().st_mtime if source.exists() else 0.0
+    touched = _changed_on_disk(source)
+    recorded = None  # time of the last committed transition
+    note = None
     try:
+        for link in (_db(source), source, source.parent):
+            if _dangling(link):
+                return max(touched, link.lstat().st_mtime), f"{link.name} is a broken link", None
         if not _has_store(source):
-            return changed, "its recorded state is missing"
+            return touched, "its recorded state is missing", None
         stage.mkdir(parents=True)
         legacy = source.parent.name == "data" and source.parent.parent.name != "moses-governance-mcp"
-        lock_file = source.parent / "audit_ledger.jsonl.lock"
-        lock = _ledger_lock(source.parent / "audit_ledger.jsonl") if lock_file.exists() else None
+        ledger = source.parent / "audit_ledger.jsonl"
+        lock = _ledger_lock(ledger) if (source.parent / "audit_ledger.jsonl.lock").exists() else None
         try:
             if lock:
                 fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-            if legacy:  # constitution and proposals sat with the MCP server
-                _copy_tree(source.parent.parent / "moses-governance-mcp" / "data", stage,
-                           skip=lambda n: n == STATE_NAME or n.startswith("audit_ledger"))
-            _copy_tree(source.parent, stage)
-            staged = stage / STATE_NAME
             if _db(source).exists():
-                changed = _db(source).stat().st_mtime
                 src = sqlite3.connect(_db(source).as_uri() + "?mode=ro", uri=True, timeout=15.0)
-                dst = sqlite3.connect(_db(staged))
+                dst = sqlite3.connect(_db(stage / STATE_NAME))
                 try:
                     src.backup(dst)
                     last = src.execute("SELECT record_json FROM transitions ORDER BY generation DESC LIMIT 1").fetchone()
@@ -251,21 +295,33 @@ def _stage(source: Path, stage: Path) -> tuple[float, str | None]:
                     dst.close()
                     src.close()
                 if last:
-                    changed = float(json.loads(last[0])["timestamp"])
+                    recorded = float(json.loads(last[0])["timestamp"])
+            if legacy:  # constitution and proposals sat with the MCP server
+                _copy_tree(source.parent.parent / "moses-governance-mcp" / "data", stage,
+                           skip=lambda n: n == STATE_NAME or n.startswith("audit_ledger"))
+            _copy_tree(source.parent, stage)
+            if ledger.exists():
+                copy = stage / ledger.name
+                if copy.read_bytes() != ledger.read_bytes():
+                    raise OSError("the audit ledger did not copy intact")
+                if not AuditLedger(copy).verify_integrity().get("valid"):
+                    note = (f"The audit ledger from {source.parent} already failed verification; "
+                            "it was carried over unchanged (see /audit).")
         finally:
             if lock:
                 lock.close()
+        staged = stage / STATE_NAME
         store = GovernanceStore(staged)
         if _db(staged).exists():
             report = store.verify()
             if not report.get("valid"):
-                return changed, f"its state does not verify ({report.get('reason')})"
+                return max(touched, recorded or 0.0), f"its state does not verify ({report.get('reason')})", None
             store.export()  # make the JSON view match the database
         else:
             store._read_legacy_state()
-        return changed, None
+        return recorded or touched, None, note
     except Exception as exc:
-        return changed, f"its state cannot be read ({type(exc).__name__}: {exc})"
+        return max(touched, recorded or 0.0), f"its state cannot be read ({type(exc).__name__}: {exc})", None
 
 
 def _block(home: Path, state: Path, reason: str) -> None:
@@ -277,44 +333,33 @@ def _block(home: Path, state: Path, reason: str) -> None:
 
 
 def _migrate(home: Path, state: Path) -> None:
+    """Carry over the most recently changed usable store, unless a missing or
+    unusable one is newer still (then block: it may have been stricter)."""
     from .store import mark_active
 
     with tempfile.TemporaryDirectory(prefix=".staging-", dir=home) as work:
-        chosen = None
-        dangling: list[str] = []
-        others: list[str] = []
-        count = 0
-        for tier_number, tier in enumerate(_tiers(state)):
-            good, bad = [], []
-            for source in dict.fromkeys(tier):
-                count += 1
-                stage = Path(work) / str(count)
-                changed, problem = _stage(source, stage)
-                if problem is None:
-                    good.append((changed, source, stage))
-                elif tier_number == 1 and not _has_store(source):
-                    dangling.append(str(source))
-                else:
-                    bad.append((changed, source, problem))
-            if good:
-                good.sort(key=lambda item: item[0], reverse=True)
-                newer_bad = [b for b in bad if b[0] > good[0][0]]
-                if newer_bad:
-                    _, source, problem = newer_bad[0]
-                    return _block(home, state, f"the newest earlier state is unusable: {problem} ({source})")
-                chosen = good[0]
-                others = [str(item[1]) for item in good[1:]] + [str(b[1]) for b in bad]
-                break
-            if bad:
-                _, source, problem = bad[0]
-                return _block(home, state, f"{problem} ({source})")
-            if dangling:
-                return _block(home, state, f"its recorded state is missing ({dangling[0]})")
-        if chosen is None:
+        usable, broken = [], []
+        for order, (source, record_time) in enumerate(_candidates(state).items()):
+            if record_time is not None and not _chosen_by_user(source):
+                broken.append((record_time, source, "its recorded state is missing"))
+                continue
+            stage = Path(work) / str(order)
+            changed, problem, note = _stage(source, stage)
+            if problem is None:
+                usable.append((changed, order, source, stage, note))
+            else:
+                broken.append((max(changed, record_time or 0.0), source, problem))
+        usable.sort(key=lambda item: (-item[0], item[1]))
+        newer = [b for b in broken if not usable or b[0] > usable[0][0]]
+        if newer:
+            _, source, problem = max(newer, key=lambda item: item[0])
+            return _block(home, state, f"the newest earlier state is unusable: {problem} ({source})")
+        if not usable:
             if (home / _BLOCKED).exists():
                 print(f"MO§ES governance: {blocked_reason()}.", file=sys.stderr)
             return
-        _, source, stage = chosen
+        _, _, source, stage, ledger_note = usable[0]
+        others = [str(item[2]) for item in usable[1:]] + [str(item[1]) for item in broken]
         data = state.parent
         if data.exists():  # holds no store (e.g. only a ledger of read-only calls): keep it aside
             aside = data.with_name(f"data.before-migration-{time.time_ns()}")
@@ -324,10 +369,12 @@ def _migrate(home: Path, state: Path) -> None:
         # of this copy must block rather than switch governance off.
         mark_active(state)
         notice = f"MO§ES governance: carried your existing state over from {source.parent}."
-        if others or dangling:
+        if others:
             notice += (" Other earlier copies were found; the most recently changed usable one was used. Not used: "
-                       + ", ".join(others + dangling) + ". Check /status.")
-        (home / _DONE).write_text(json.dumps({"source": str(source), "not_used": others + dangling}), encoding="utf-8")
+                       + ", ".join(others) + ". Check /status.")
+        if ledger_note:
+            notice += " " + ledger_note
+        (home / _DONE).write_text(json.dumps({"source": str(source), "not_used": others}), encoding="utf-8")
         (home / NOTICE_NAME).write_text(notice + "\n", encoding="utf-8")
         (home / _BLOCKED).unlink(missing_ok=True)
         print(notice, file=sys.stderr)
