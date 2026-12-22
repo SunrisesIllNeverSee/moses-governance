@@ -32,35 +32,38 @@ class AuditLedger:
         self._load()
 
     def _load(self):
-        """Load existing ledger from disk."""
+        """Load existing ledger from disk. Never raises on what it finds there:
+        anything that is not a readable chain of records becomes a load error."""
         self._entries = []
         self._last_hash = "0" * 64
         self._load_error = None
-        if not self._path.exists():
-            return
-        with open(self._path, "r", encoding="utf-8") as f:
-            for line_number, line in enumerate(f, start=1):
-                line = line.strip()
-                if not line:
-                    self._load_error = {
-                        "valid": False, "entries_checked": len(self._entries),
-                        "first_failure": len(self._entries), "line": line_number,
-                        "reason": "blank ledger record",
-                    }
-                    return
-                try:
-                    entry = json.loads(line)
-                    if not isinstance(entry, dict):
-                        raise ValueError("ledger record must be a JSON object")
+        try:
+            if not os.path.lexists(self._path):
+                return
+            if not self._path.is_file():  # broken link, directory, pipe
+                return self._fail("ledger is not a readable file", unreadable=True)
+            with open(self._path, "rb") as f:
+                for line_number, raw in enumerate(f, start=1):
+                    try:
+                        line = raw.decode("utf-8").strip()
+                        if not line:
+                            return self._fail("blank ledger record", line=line_number)
+                        entry = json.loads(line)
+                        if not isinstance(entry, dict):
+                            raise ValueError("ledger record must be a JSON object")
+                        # A lone surrogate parses but can be neither hashed nor written.
+                        json.dumps(entry, ensure_ascii=False).encode("utf-8")
+                    except (ValueError, RecursionError) as exc:
+                        return self._fail(f"malformed ledger record: {exc}", line=line_number)
                     self._entries.append(entry)
                     self._last_hash = entry.get("hash", self._last_hash)
-                except (json.JSONDecodeError, ValueError) as exc:
-                    self._load_error = {
-                        "valid": False, "entries_checked": len(self._entries),
-                        "first_failure": len(self._entries), "line": line_number,
-                        "reason": f"malformed ledger record: {exc}",
-                    }
-                    return
+        except OSError as exc:
+            self._fail(f"ledger cannot be read ({type(exc).__name__}); fix its permissions "
+                       "or move it aside with /audit archive", unreadable=True)
+
+    def _fail(self, reason: str, **extra) -> None:
+        self._load_error = {"valid": False, "entries_checked": len(self._entries),
+                            "first_failure": len(self._entries), "reason": reason, **extra}
 
     def _save_entry(self, entry: dict):
         """Append single entry to ledger file."""
@@ -187,6 +190,11 @@ class AuditLedger:
                 }
             prev_hash = entry["hash"]
 
+        held = earlier_record(self._path)["held"]
+        if held:
+            return {"valid": False, "entries_checked": len(self._entries), "first_failure": 0,
+                    "reason": f"the check of an earlier audit ledger failed: {'; '.join(held)}. "
+                              "The operator can accept it as it is with /audit archive"}
         return {
             "valid": True,
             "entries_checked": len(self._entries),
@@ -267,6 +275,60 @@ def format_for_onchain(
 LEDGER_FORMAT = "2"
 
 
+def earlier_record(path: Path) -> dict:
+    """What location.adopt_earlier_ledgers has brought next to this ledger:
+    the sources it has handled and any failure still waiting for the operator.
+    A damaged record is itself such a failure."""
+    target = path.with_name(path.name + ".earlier")
+    try:
+        if not os.path.lexists(target):
+            return {"sources": [], "held": []}
+        if not target.is_file():
+            raise ValueError("not a file")
+        record = json.loads(target.read_text(encoding="utf-8"))
+        if not (isinstance(record, dict) and all(
+                isinstance(record.get(key), list) and all(isinstance(item, str) for item in record[key])
+                for key in ("sources", "held"))):
+            raise ValueError("unexpected contents")
+        return record
+    except (OSError, ValueError, RecursionError) as exc:
+        return {"sources": [], "damaged": True,
+                "held": [f"the record {target.name} is damaged ({type(exc).__name__})"]}
+
+
+def save_earlier_record(path: Path, record: dict) -> None:
+    """Caller holds the ledger lock."""
+    target = path.with_name(path.name + ".earlier")
+    partial = target.with_name(target.name + ".tmp")
+    partial.write_text(json.dumps(record), encoding="utf-8")
+    os.replace(partial, target)
+
+
+def _release_held(path: Path) -> list[str]:
+    with _ledger_lock(path) as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        try:
+            record = earlier_record(path)
+            held = record["held"]
+            if record.get("damaged"):
+                # Which sources were handled is unknown. Keep the damaged record,
+                # and let the next look copy what is missing without blocking again.
+                target = path.with_name(path.name + ".earlier")
+                os.rename(target, _free_name(target.with_name(target.name + ".damaged")))
+                save_earlier_record(path, {"sources": [], "held": [], "accepted": True})
+            elif held:
+                save_earlier_record(path, {**record, "held": []})
+            return held
+        finally:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+
+
+def _mark_strict(path: Path) -> None:
+    marker = path.with_name(path.name + ".format")
+    if not os.path.lexists(marker):  # only its presence counts
+        marker.write_text(LEDGER_FORMAT)
+
+
 def prepare_ledger(path: str | Path) -> None:
     """One-time upgrade of a ledger written before strict verification.
 
@@ -279,18 +341,19 @@ def prepare_ledger(path: str | Path) -> None:
     deleted.
     """
     path = Path(path)
-    marker = path.with_name(path.name + ".format")
-    if marker.exists():
+    if os.path.lexists(path.with_name(path.name + ".format")):
         _rotate_if_large(path)
         return
     path.parent.mkdir(parents=True, exist_ok=True)
     if not path.exists():
-        marker.write_text(LEDGER_FORMAT)
+        _mark_strict(path)
         return
     integrity = AuditLedger(path).verify_integrity()
     if integrity.get("valid"):
-        marker.write_text(LEDGER_FORMAT)
+        _mark_strict(path)
         return
+    if integrity.get("unreadable") or earlier_record(path)["held"]:
+        return  # not an old format: it stays blocked until the operator acts
     archive_ledger(path, integrity, label="legacy", action="legacy_ledger_archived")
 
 
@@ -339,8 +402,15 @@ def _rotate_if_large(path: Path) -> None:
 def archive_ledger(path: str | Path, integrity: dict | None = None, *, label: str = "damaged",
                    action: str = "damaged_ledger_archived") -> Path:
     """Move a ledger aside (never delete it) and start a new chain whose first
-    entry records the archived file's name, SHA-256 and why it was archived."""
+    entry records the archived file's name, SHA-256 and why it was archived.
+
+    If the only problem is an earlier ledger preserved beside this one, this
+    ledger is sound and stays; the acceptance is recorded in it instead."""
     path = Path(path)
+    held = _release_held(path)
+    if held and AuditLedger(path).verify_integrity().get("valid"):
+        AuditLedger(path).log_action(component="audit", action="earlier_ledger_accepted", detail={"reasons": held})
+        return path
     with _ledger_lock(path) as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         try:
@@ -351,23 +421,34 @@ def archive_ledger(path: str | Path, integrity: dict | None = None, *, label: st
             fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
 
+def _free_name(wanted: Path) -> Path:
+    name, counter = wanted, 1
+    while os.path.lexists(name):
+        name = wanted.with_name(f"{wanted.stem}-{counter}{wanted.suffix}")
+        counter += 1
+    return name
+
+
 def _archive_locked(path: Path, integrity: dict, *, label: str, action: str) -> Path:
     """Caller holds the ledger lock. Moves the ledger to a unique name and writes
     the new chain's first entry directly, so no other append can come first."""
-    raw = path.read_bytes() if path.exists() else b""
-    digest = hashlib.sha256(raw).hexdigest() if path.exists() else None
+    try:
+        raw = path.read_bytes() if path.is_file() else None
+    except OSError:
+        raw = None
+    digest = hashlib.sha256(raw).hexdigest() if raw is not None else None
     previous = AuditLedger(path).get_all() if path.exists() and integrity.get("valid") else []
     last_hash = previous[-1].get("hash") if previous else None
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-    archive = path.with_name(f"{path.stem}.{label}-{stamp}{path.suffix}")
-    counter = 1
-    while archive.exists():
-        archive = path.with_name(f"{path.stem}.{label}-{stamp}-{counter}{path.suffix}")
-        counter += 1
-    if path.exists():
-        os.link(path, archive)      # fails rather than overwrite an existing file
-        path.unlink()
-    path.with_name(path.name + ".format").write_text(LEDGER_FORMAT)
+    archive = _free_name(path.with_name(f"{path.stem}.{label}-{stamp}{path.suffix}"))
+    moved = os.path.lexists(path)
+    if moved:
+        try:
+            os.link(path, archive)  # fails rather than overwrite an existing file
+            path.unlink()
+        except OSError:  # a directory, a broken link, or no hard links on this disk
+            os.rename(path, archive)
+    _mark_strict(path)
     entry = {
         "id": 0,
         "timestamp": time.time(),
@@ -376,7 +457,7 @@ def _archive_locked(path: Path, integrity: dict, *, label: str, action: str) -> 
         "action": action,
         "agent": "",
         "governance": {"mode": "", "posture": "", "role": ""},
-        "detail": {"archived_to": archive.name if raw or digest else None, "sha256": digest,
+        "detail": {"archived_to": archive.name if moved else None, "sha256": digest,
                    "previous_last_hash": last_hash, "reason": integrity.get("reason"),
                    "entries_checked": integrity.get("entries_checked")},
         "previous_hash": "0" * 64,
@@ -389,14 +470,27 @@ def _archive_locked(path: Path, integrity: dict, *, label: str, action: str) -> 
     return archive
 
 
-def default_ledger_path() -> Path:
-    data_dir = os.environ.get("MOSES_GOVERNANCE_DATA_DIR")
-    if data_dir:  # wins over MOSES_GOVERNANCE_AUDIT_FILE; see store.default_state_path
-        return Path(os.path.expandvars(data_dir)).expanduser().resolve() / "audit_ledger.jsonl"
+def default_ledger_path(state_path: str | Path | None = None) -> Path:
+    """The one place that decides which audit ledger is used: the hooks, the
+    CLI, the MCP server and the check before a state transition all ask here.
+
+    MOSES_GOVERNANCE_AUDIT_FILE wins (but never over MOSES_GOVERNANCE_DATA_DIR,
+    see store.default_state_path). Otherwise the ledger sits beside the state
+    file, ``state_path`` or the configured one."""
     configured = os.environ.get("MOSES_GOVERNANCE_AUDIT_FILE")
-    if configured:
+    if configured and not os.environ.get("MOSES_GOVERNANCE_DATA_DIR"):
         return Path(os.path.expandvars(configured)).expanduser().resolve()
-    return Path(__file__).resolve().parent.parent / "data" / "audit_ledger.jsonl"
+    if state_path is None:
+        from .store import default_state_path
+        # Carries an earlier store over before anything appends to the new ledger.
+        state_path = default_state_path()
+    ledger = Path(state_path).parent / "audit_ledger.jsonl"
+    if os.environ.get("MOSES_GOVERNANCE_STATE_FILE") and not os.environ.get("MOSES_GOVERNANCE_DATA_DIR"):
+        from .location import adopt_earlier_ledgers
+        from .store import default_state_path
+        if Path(state_path) == default_state_path():
+            adopt_earlier_ledgers(Path(state_path), ledger)
+    return ledger
 
 
 # ── CLI Entry Point ────────────────────────────────────────────
@@ -437,20 +531,26 @@ if __name__ == "__main__":
 
     if args.command == "archive":
         moved = archive_ledger(args.ledger)
-        print(f"✓ Ledger archived to {moved.name}; a new chain was started")
+        if moved == Path(args.ledger):
+            print("✓ Earlier ledger failure accepted; the active ledger is unchanged")
+        else:
+            print(f"✓ Ledger archived to {moved.name}; a new chain was started")
 
     elif args.command == "log_action":
         import json as _json
         ledger = AuditLedger(args.ledger)
-        entry = ledger.log_action(
-            component=args.component,
-            action=args.action,
-            detail=_json.loads(args.detail),
-            governance_mode=args.mode,
-            posture=args.posture,
-            role=args.role,
-            agent=args.agent,
-        )
+        try:
+            entry = ledger.log_action(
+                component=args.component,
+                action=args.action,
+                detail=_json.loads(args.detail),
+                governance_mode=args.mode,
+                posture=args.posture,
+                role=args.role,
+                agent=args.agent,
+            )
+        except ValueError as exc:
+            raise SystemExit(f"⛔ {exc}")
         print(f"✓ Audit entry #{entry['id']} logged | hash: {entry['hash'][:16]}...")
 
     elif args.command == "verify":

@@ -5,12 +5,10 @@
 # © 2026 Ello Cello LLC. Patent Pending: Serial No. 63/877,177
 
 CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
-GOVERNANCE_STATE="${CLAUDE_PLUGIN_ROOT}/moses-governance-mcp/data/governance_state.json"
+{ read -r GOVERNANCE_STATE; read -r AUDIT_LEDGER; read -r MODE; read -r POSTURE; read -r ROLE; } < <(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/governance_paths.py")
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/governance_paths.py" notice
 
 if [ -f "$GOVERNANCE_STATE" ]; then
-    MODE=$(python3 -c "import json; d=json.load(open('$GOVERNANCE_STATE')); print(d.get('mode','None (Unrestricted)'))" 2>/dev/null)
-    POSTURE=$(python3 -c "import json; d=json.load(open('$GOVERNANCE_STATE')); print(d.get('posture','SCOUT'))" 2>/dev/null)
-    ROLE=$(python3 -c "import json; d=json.load(open('$GOVERNANCE_STATE')); print(d.get('role','Primary'))" 2>/dev/null)
     echo "✓ MO§ES™ Governance restored"
     echo "  Mode: $MODE | Posture: $POSTURE | Role: $ROLE"
     echo "  Governance checks apply to supported plugin hooks and package-managed MCP/CLI state changes."

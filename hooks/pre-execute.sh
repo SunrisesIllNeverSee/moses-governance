@@ -5,11 +5,27 @@
 # Once governance is configured, anything that stops the policy check from
 # running (no python3, a crash) blocks the tool call instead of allowing it.
 PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)}"
-STATE="${MOSES_GOVERNANCE_STATE_FILE:-${PLUGIN_ROOT}/moses-governance-mcp/data/governance_state.json}"
+# Mirrors governance/location.py for the case where python3 cannot run
+# (tests/test_install_upgrade.py keeps the two in step).
 MARKERS="${MOSES_GOVERNANCE_HOME:-$HOME/.moses-governance}"
+RELATIVE_HOME=
+case "$MARKERS" in  # relative means relative to the home folder, never the cwd
+    /*) ;;
+    "~") MARKERS="$HOME" ;;
+    "~/"*) MARKERS="$HOME/${MARKERS#??}" ;;
+    *) MARKERS="$HOME/$MARKERS" RELATIVE_HOME=1 ;;
+esac
+if [ -n "${MOSES_GOVERNANCE_DATA_DIR:-}" ]; then
+    STATE="${MOSES_GOVERNANCE_DATA_DIR}/governance_state.json"
+else
+    STATE="${MOSES_GOVERNANCE_STATE_FILE:-${MARKERS}/data/governance_state.json}"
+fi
 configured() {
     [ -e "$STATE" ] || [ -e "${STATE}.sqlite3" ] || [ -e "${PLUGIN_ROOT}/data/governance_state.json" ] ||
-        ls "$MARKERS"/active-* >/dev/null 2>&1
+        [ -e "${PLUGIN_ROOT}/moses-governance-mcp/data/governance_state.json.sqlite3" ] ||
+        ls "$MARKERS"/active-* >/dev/null 2>&1 ||
+        # Old records may be in another project folder (see location.py).
+        { [ -n "$RELATIVE_HOME" ] && [ ! -e "$MARKERS/no-migration" ]; }
 }
 
 if ! command -v python3 >/dev/null 2>&1; then

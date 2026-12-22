@@ -24,7 +24,15 @@ import os
 import uuid
 from pathlib import Path
 
-from fastmcp import FastMCP, Context
+import sys
+
+try:
+    from fastmcp import FastMCP, Context
+except ImportError as exc:
+    print(f"MO§ES governance MCP server cannot start: Python package missing ({exc}).\n"
+          f"Install it with: {sys.executable} -m pip install -r "
+          f'"{Path(__file__).resolve().parent / "requirements.txt"}"', file=sys.stderr)
+    raise SystemExit(1)
 
 from governance.engine import (
     GovernanceState,
@@ -40,6 +48,7 @@ from governance.engine import (
 )
 from governance.audit import (
     AuditLedger,
+    default_ledger_path,
     hash_governance_state,
     hash_conversation,
     format_for_onchain,
@@ -64,7 +73,7 @@ from governance.meta import (
 
 mcp = FastMCP(
     name="moses-governance",
-    version="1.2.0",
+    version="1.2.3",
     instructions="Constitutional governance engine for AI agents — MO§ES™",
 )
 
@@ -76,7 +85,6 @@ _ledgers: dict[str, AuditLedger] = {}
 
 _store = GovernanceStore()
 DATA_DIR = _store.data_root
-DATA_DIR.mkdir(parents=True, exist_ok=True)
 GOVERNANCE_STATE_FILE = _store.state_path
 
 
@@ -99,8 +107,7 @@ def _commit_state(session_id: str, operation: str, updates: dict, expected_gener
 def _get_ledger(session_id: str) -> AuditLedger:
     """Return existing AuditLedger or create one for session_id."""
     if session_id not in _ledgers:
-        ledger_path = DATA_DIR / "audit_ledger.jsonl"
-        _ledgers[session_id] = AuditLedger(ledger_path)
+        _ledgers[session_id] = AuditLedger(default_ledger_path())
     return _ledgers[session_id]
 
 
@@ -214,6 +221,9 @@ def govern_check_action(action_description: str, ctx: Context | None = None) -> 
     session_id = _resolve_session(ctx)
     gs = _get_session(session_id)
 
+    blocked = _store.writes_blocked_reason()
+    if blocked:
+        return {"permitted": False, "reason": blocked, "triggered_rules": [], "conditions": []}
     result = check_action_permitted(action_description, gs)
 
     _get_ledger(session_id).log_action(

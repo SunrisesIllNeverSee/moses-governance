@@ -144,6 +144,8 @@ def _load_json(path: Path) -> dict:
         data = _store.read_resource(relative)
         if data is not None:
             return json.loads(data)
+    if not path.exists() and relative in _SHIPPED_RESOURCES:
+        path = Path(__file__).resolve().parents[1] / "data" / relative
     if not path.exists():
         return {}
     raw = path.read_bytes()
@@ -236,7 +238,8 @@ def analyze_audit_trail(
     delta_days = delta_map.get(timeframe, 7)
     start_time = end_time - timedelta(days=delta_days)
 
-    ledger_path = DATA_DIR / ledger_name
+    from .audit import default_ledger_path
+    ledger_path = default_ledger_path() if ledger_name == "audit_ledger.jsonl" else DATA_DIR / ledger_name
     all_entries = _load_ledger_entries(ledger_path, start_time if timeframe != "all" else None, end_time)
 
     # Filter out tagged test/dev sessions

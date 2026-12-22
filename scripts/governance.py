@@ -586,13 +586,19 @@ if __name__ == "__main__":
                 role=s.get("role", "Primary"),
             )
         else:
+            if not (args.mode or args.posture or args.role):  # judge against the stored state
+                s = GovernanceStore(default_state_path()).read().state
+                args.mode, args.posture, args.role = s.get("mode"), s.get("posture"), s.get("role")
             state = GovernanceState(
                 mode=resolve_mode(args.mode or "None (Unrestricted)"),
                 posture=args.posture or "SCOUT",
                 role=args.role or "Primary",
             )
         result = check_action_permitted(args.action, state)
-        print(_json.dumps(result, indent=2))
+        blocked = GovernanceStore(default_state_path()).writes_blocked_reason()
+        if blocked:
+            result = {"permitted": False, "reason": blocked, "triggered_rules": [], "conditions": []}
+        print(_json.dumps(result, indent=2, ensure_ascii=False))
 
     elif args.command == "list_modes":
         for name in MODES:

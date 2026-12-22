@@ -27,8 +27,8 @@ import os
 import re
 import sys
 
-_PLUGIN_ROOT = os.environ.get("CLAUDE_PLUGIN_ROOT", os.path.join(os.path.dirname(__file__), ".."))
-LEDGER_PATH = os.path.join(_PLUGIN_ROOT, "data", "audit_ledger.jsonl")
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "moses-governance-mcp"))
+from governance.audit import AuditLedger, default_ledger_path
 
 # Hard commitment markers — language that encodes irreducible commitment.
 # These are the tokens that survive compression if the signal has a kernel.
@@ -144,21 +144,17 @@ def cmd_verify(args):
         sys.exit(1)
     hash_a, hash_b = args[0], args[1]
 
-    if not os.path.exists(LEDGER_PATH):
+    ledger_path = default_ledger_path()
+    if not os.path.exists(ledger_path):
         print("[ERROR] No audit ledger found.")
         sys.exit(1)
 
     entries = {}
-    with open(LEDGER_PATH) as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            e = json.loads(line)
-            isnad = e.get("isnad", {})
-            ih = isnad.get("input_hash")
-            if ih in (hash_a, hash_b):
-                entries[ih] = e
+    for e in AuditLedger(ledger_path).get_all():  # stops at the first damaged record
+        isnad = e.get("isnad")
+        ih = isnad.get("input_hash") if isinstance(isnad, dict) else None
+        if ih in (hash_a, hash_b):
+            entries[ih] = e
 
     found_a = entries.get(hash_a)
     found_b = entries.get(hash_b)

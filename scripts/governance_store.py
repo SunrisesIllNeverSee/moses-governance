@@ -7,7 +7,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "moses-governance-mcp"))
-from governance.store import GovernanceStore, clear_active, default_state_path
+from governance.location import decline_migration, missing_state_message, recovery_command, stable_state_path
+from governance.store import GovernanceStore, clear_active, default_state_path, is_marked_active
 
 
 def main() -> int:
@@ -23,17 +24,32 @@ def main() -> int:
         # path, so a missing store means "not set up" again.
         if not args.operator_confirmed:
             parser.error("deactivate requires --operator-confirmed")
-        clear_active(args.state or default_state_path())
+        target = Path(args.state).expanduser().resolve() if args.state else default_state_path()
+        clear_active(target)
+        if target == stable_state_path() and not target.exists() \
+                and not target.with_suffix(target.suffix + ".sqlite3").exists():
+            decline_migration()
         print(json.dumps({"deactivated": True}))
         return 0
     state_path = Path(args.state) if args.state else default_state_path()
     if args.command in {"status", "verify"} and not state_path.exists() \
-            and not state_path.with_suffix(state_path.suffix + ".sqlite3").exists():
+            and not state_path.with_suffix(state_path.suffix + ".sqlite3").exists() \
+            and not GovernanceStore(state_path).writes_blocked_reason():
         # Reading status must not create a store (that would switch on SCOUT
         # before the operator ever ran /govern).
-        print(json.dumps({"initialized": False, "message": "Governance is not active. Run /govern <mode> to start."}))
+        if is_marked_active(state_path.resolve()):
+            print(json.dumps({"initialized": True, "valid": False, "reason": missing_state_message(),
+                              "recovery": recovery_command()}, ensure_ascii=False))
+            return 1
+        fresh = GovernanceStore(state_path).read()
+        print(json.dumps({"initialized": False, "message": "Governance is not active. Run /govern <mode> to start.",
+                          "generation": fresh.generation, "state_hash": fresh.state_hash}))
         return 0
     store = GovernanceStore(state_path)
+    reason = store.writes_blocked_reason()
+    if reason:
+        print(json.dumps({"initialized": False, "valid": False, "reason": reason}, ensure_ascii=False))
+        return 1
     if args.command == "status":
         report = store.inspect()
         print(json.dumps(report, ensure_ascii=False, indent=2))

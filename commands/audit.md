@@ -15,6 +15,13 @@ Show audit trail. Argument: "$ARGUMENTS". If empty, show last 10 entries.
 /audit verify            # verify integrity of entire hash chain
 /audit hash              # show current session hash
 /audit agent claude      # show entries for a specific agent
+/audit archive           # operator only: recover when verification fails
+```
+
+`/audit archive` runs the command below, and only when the operator asks for it. It moves a damaged ledger aside (nothing is deleted) and starts a new chain, or accepts a damaged earlier copy and keeps the active ledger.
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/audit.py" archive --operator-confirmed
 ```
 
 ## What Gets Logged
