@@ -136,13 +136,23 @@ def ensure_stable_store() -> Path:
 
 # -- finding earlier stores ---------------------------------------------------
 
+def _record_homes() -> list[Path]:
+    """Where activation records may be. Before 1.2.3 a relative
+    MOSES_GOVERNANCE_HOME meant the working directory, so look there too."""
+    homes = [governance_home()]
+    value = os.environ.get("MOSES_GOVERNANCE_HOME") or ""
+    if value and not os.path.isabs(value) and value != "~" and not value.startswith("~/"):
+        homes.append((Path.cwd() / value).resolve())
+    return list(dict.fromkeys(homes))
+
+
 def _records(state: Path) -> dict[Path, float]:
     """State paths that earlier versions recorded as active. Only a plugin's own
     default location counts; custom and test paths are left alone. The value is
     when the record was last written: the last time that store is known to
     have existed."""
     found: dict[Path, float] = {}
-    for marker in sorted(governance_home().glob("active-*")):
+    for marker in (m for home in _record_homes() for m in sorted(home.glob("active-*"))):
         try:
             path = Path(marker.read_text(encoding="utf-8").strip())
             written = marker.stat().st_mtime
@@ -256,10 +266,11 @@ def _changed_on_disk(source: Path) -> float:
     db = _db(source)
     times = [0.0]
     for path in (db, db.with_name(db.name + "-wal"), source):
-        try:
-            times.append(path.lstat().st_mtime)
-        except OSError:
-            pass
+        for stat in (path.lstat, path.stat):  # a link and what it points to: the later change counts
+            try:
+                times.append(stat().st_mtime)
+            except OSError:
+                pass
     return max(times)
 
 

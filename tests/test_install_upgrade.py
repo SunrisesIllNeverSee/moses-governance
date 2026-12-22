@@ -598,3 +598,55 @@ def test_losing_the_race_for_the_migration_notice_is_harmless(machine):
     out = machine.run([sys.executable, "-c", code, script])
     assert out.returncode == 0, out.stderr
     assert out.stdout.count("carried your existing state over") == 1
+
+
+def test_a_linked_state_file_is_dated_by_its_target(machine):
+    old = machine.install("1.1.0", marketplace="linked")
+    legacy = old / "data" / "governance_state.json"
+    legacy.parent.mkdir()
+    legacy.write_text(json.dumps({"mode": "High Security", "posture": "SCOUT", "role": "Primary", "vault_documents": []}))
+    target = _link_out(machine, legacy)
+    os.utime(legacy, (1, 1), follow_symlinks=False)
+    from governance.location import _changed_on_disk
+    assert _changed_on_disk(legacy) == pytest.approx(target.stat().st_mtime)
+
+
+def test_a_state_override_checks_the_ledger_that_is_written(machine):
+    root = machine.install("1.2.3")
+    custom = machine.tmp / "own" / "governance_state.json"
+    env = machine.env(MOSES_GOVERNANCE_STATE_FILE=str(custom))
+    code = ("import sys;sys.path.insert(0,sys.argv[1]);from governance.store import GovernanceStore as S\n"
+            "from governance.audit import default_ledger_path as d\n"
+            "assert S()._ledger_path()==d()\nassert S(sys.argv[2])._ledger_path()!=d()\n")
+    out = machine.run([sys.executable, "-c", code, str(root / "moses-governance-mcp"),
+                       str(machine.tmp / "elsewhere" / "governance_state.json")], env=env)
+    assert out.returncode == 0, out.stderr
+
+
+def test_records_under_an_old_relative_home_are_still_found(machine):
+    old = machine.install("1.2.2")
+    machine.configure(state_of(old), "SCOUT")
+    shutil.move(machine.gov, machine.tmp / "governance")  # where 1.2.2 kept them for this working directory
+    shutil.rmtree(old)
+    root = machine.install("1.2.3")
+    env = machine.env(MOSES_GOVERNANCE_HOME="./governance")
+    verdict, why = machine.hook(root, env=env)
+    assert verdict == "deny" and "deactivate --operator-confirmed" in why
+
+
+def test_prompt_post_and_stop_hooks_use_the_shared_folder(machine):
+    old = machine.install("1.2.2")
+    machine.configure(state_of(old), "DEFENSE")
+    root = machine.install("1.2.3")
+
+    def hook(name):
+        out = machine.run(["bash", str(root / "hooks" / name)], "{}")
+        assert out.returncode == 0, out.stderr
+        return out.stdout
+
+    assert "[GOVERNANCE ACTIVE: High Security | DEFENSE | Primary]" in hook("prompt-submit.sh")
+    assert "High Security / DEFENSE" in hook("post-execute.sh")
+    hook("stop.sh")
+    ledger = [json.loads(line) for line in (machine.data / "audit_ledger.jsonl").read_text().splitlines()]
+    assert [entry["action"] for entry in ledger][-2:] == ["post_execute", "stop"]
+    assert not (root / "moses-governance-mcp" / "data" / "audit_ledger.jsonl").exists()

@@ -147,8 +147,11 @@ class GovernanceStore:
     def _ledger_path(self) -> Path:
         """The ledger the hooks and CLI write, so every caller checks that one."""
         from .audit import default_ledger_path
-        if os.environ.get("MOSES_GOVERNANCE_AUDIT_FILE") and not os.environ.get("MOSES_GOVERNANCE_DATA_DIR"):
-            return default_ledger_path()
+        if not os.environ.get("MOSES_GOVERNANCE_DATA_DIR"):
+            configured = os.environ.get("MOSES_GOVERNANCE_STATE_FILE")
+            if os.environ.get("MOSES_GOVERNANCE_AUDIT_FILE") or (
+                    configured and self.state_path == Path(os.path.expandvars(configured)).expanduser().resolve()):
+                return default_ledger_path()
         return self.data_root / "audit_ledger.jsonl"
 
     def exists(self) -> bool:
