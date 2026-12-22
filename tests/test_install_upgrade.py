@@ -10,8 +10,6 @@ import shutil
 import sqlite3
 import subprocess
 import sys
-import tempfile
-import tomllib
 from pathlib import Path
 
 import pytest
@@ -420,8 +418,7 @@ def test_versions_agree():
     version = load(".claude-plugin/plugin.json")["version"]
     for name in ("plugin.json", "marketplace.json", "moses-governance-mcp/.well-known/mcp-server-card.json"):
         assert load(name)["version"] == version, name
-    project = tomllib.loads((REPO / "moses-governance-mcp" / "pyproject.toml").read_text())
-    assert project["project"]["version"] == version
+    assert f'\nversion = "{version}"\n' in (REPO / "moses-governance-mcp" / "pyproject.toml").read_text()
     assert f'version="{version}"' in (REPO / "moses-governance-mcp" / "server.py").read_text()
     assert f"## [{version}]" in (REPO / "CHANGELOG.md").read_text()
 
