@@ -104,12 +104,12 @@ if __name__ == "__main__":
 
     # get_order — show sequence for active systems
     go = subparsers.add_parser("get_order", help="Show execution order for systems")
-    go.add_argument("--state", default="./data/governance_state.json")
+    go.add_argument("--state", default=None)
 
     # next — who responds next
     nx = subparsers.add_parser("next", help="Get next responder in sequence")
     nx.add_argument("--after", default=None, help="Name/ID of last responder")
-    nx.add_argument("--state", default="./data/governance_state.json")
+    nx.add_argument("--state", default=None)
 
     # instruction — get role instruction for an agent
     ins = subparsers.add_parser("instruction", help="Get role instruction")

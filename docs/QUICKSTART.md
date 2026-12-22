@@ -2,9 +2,7 @@
 
 ## Install
 
-```
-/plugin install moses-governance@claude-plugin-directory
-```
+See [Install](../README.md#install) in the README.
 
 ## Set Governance
 

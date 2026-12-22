@@ -16,6 +16,7 @@ try:
     from governance.engine import GovernanceState, check_action_permitted  # noqa: E402
     from governance.store import GovernanceStore, GovernanceStoreError, is_marked_active  # noqa: E402
     from governance.audit import AuditLedger, default_ledger_path, prepare_ledger  # noqa: E402
+    from governance.location import governance_home, missing_state_message  # noqa: E402
 except Exception as _import_error:  # pragma: no cover - exercised only on broken installs
     # Never crash open: tell the shell wrapper to block (it allows only when
     # governance was never configured).
@@ -89,6 +90,7 @@ def _touches_plugin_files(command: str) -> bool:
                 return False
     lowered = command.lower()
     return (str(ROOT).lower() in lowered or "moses-gov" in lowered
+            or str(governance_home()).lower() in lowered or "moses_governance_home" in lowered
             or "governance_state" in lowered or "audit_ledger" in lowered)
 # This plugin's own MCP server, as Claude Code and other hosts name it.
 _OWN_MCP_PREFIXES = ("mcp__plugin_moses-governance_moses-governance__", "mcp__moses-governance__",
@@ -130,8 +132,10 @@ def _own_script(words: list[str], name: str, subcommands: set[str]) -> bool:
 
 def _protected_bases() -> list[Path]:
     bases = [(ROOT / rel).resolve() for rel in _PROTECTED]
-    home = os.environ.get("MOSES_GOVERNANCE_HOME", "~/.moses-governance")
-    bases.append(Path(os.path.expanduser(home)).resolve())
+    bases.append(governance_home())  # holds the shared state, ledger and records
+    data_dir = os.environ.get("MOSES_GOVERNANCE_DATA_DIR")
+    if data_dir:
+        bases.append(Path(os.path.expandvars(data_dir)).expanduser().resolve())
     configured = os.environ.get("MOSES_GOVERNANCE_STATE_FILE")
     if configured:
         bases.append(Path(os.path.expandvars(configured)).expanduser().resolve().parent)
@@ -316,9 +320,7 @@ def main() -> int:
         store = GovernanceStore()
         if not store.db_path.exists() and not store.state_path.exists():
             if is_marked_active(store.state_path):
-                return _decide("deny", "MO§ES governance was turned on, but its state is missing (moved or deleted). "
-                                       "Protected actions are blocked. Restore the state, or the operator can run "
-                                       "governance_store.py deactivate --operator-confirmed to turn governance off.")
+                return _decide("deny", missing_state_message())
             # Governance is opt-in: until /govern is run, nothing is enforced.
             print("MO§ES governance is not active yet. Run /govern <mode> to turn it on.", file=sys.stderr)
             return 0

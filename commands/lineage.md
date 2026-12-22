@@ -42,7 +42,5 @@ Log to audit trail:
 ```bash
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/audit.py" log_action \
   --component "lineage" \
-  --action "lineage_asserted" \
-  --mode "$(cat ${CLAUDE_PLUGIN_ROOT}/data/governance_state.json | python3 -c 'import sys,json; print(json.load(sys.stdin).get("mode","unknown"))')" \
-  --ledger "${CLAUDE_PLUGIN_ROOT}/data/audit_ledger.jsonl"
+  --action "lineage_asserted"
 ```

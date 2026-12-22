@@ -144,6 +144,8 @@ def _load_json(path: Path) -> dict:
         data = _store.read_resource(relative)
         if data is not None:
             return json.loads(data)
+    if not path.exists() and relative in _SHIPPED_RESOURCES:
+        path = Path(__file__).resolve().parents[1] / "data" / relative
     if not path.exists():
         return {}
     raw = path.read_bytes()

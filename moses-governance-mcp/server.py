@@ -24,7 +24,15 @@ import os
 import uuid
 from pathlib import Path
 
-from fastmcp import FastMCP, Context
+import sys
+
+try:
+    from fastmcp import FastMCP, Context
+except ImportError as exc:
+    print(f"MO§ES governance MCP server cannot start: Python package missing ({exc}).\n"
+          f"Install it with: {sys.executable} -m pip install -r "
+          f'"{Path(__file__).resolve().parent / "requirements.txt"}"', file=sys.stderr)
+    raise SystemExit(1)
 
 from governance.engine import (
     GovernanceState,
@@ -64,7 +72,7 @@ from governance.meta import (
 
 mcp = FastMCP(
     name="moses-governance",
-    version="1.2.0",
+    version="1.2.3",
     instructions="Constitutional governance engine for AI agents — MO§ES™",
 )
 
@@ -76,7 +84,6 @@ _ledgers: dict[str, AuditLedger] = {}
 
 _store = GovernanceStore()
 DATA_DIR = _store.data_root
-DATA_DIR.mkdir(parents=True, exist_ok=True)
 GOVERNANCE_STATE_FILE = _store.state_path
 
 

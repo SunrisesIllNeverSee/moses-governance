@@ -23,40 +23,24 @@ A FastMCP server that exposes MO§ES™ governance state and policy checks. Its 
 ### 1. Install
 
 ```bash
-pip install fastmcp
+python3 -m pip install -r requirements.txt
 ```
 
-Or with pyproject.toml:
-
-```bash
-pip install -e .
-```
-
-### 2. Add Real Governance Source Files
-
-Replace the stubs with the real source from the `moses-governance` repo:
-
-```bash
-# Copy the real governance logic into place
-cp /path/to/governance.py governance/engine.py
-cp /path/to/audit.py    governance/audit.py
-```
-
-### 3. Run
+### 2. Run
 
 ```bash
 python3 server.py
 ```
 
-### 4. Connect Claude Code
+### 3. Connect Claude Code
 
-Add `.mcp.json` to your workspace (already included). Claude Code will auto-discover the server.
+Installing the plugin starts the server. Opening this repository as a project also offers it, through the root `.mcp.json`.
 
 ---
 
 ## State, Approval, and Recovery
 
-`governance_state.json.sqlite3` beside `data/governance_state.json` is the canonical state and transition store. The JSON file is a compatibility export. Do not edit it by hand while the store exists; use the package tools or CLI. Every supported mutation must include the `generation` and `state_hash` returned by `govern_get_status` (the CLI status command prints the same values). Stale writes fail and must be reviewed against a fresh status.
+State, ledger and proposals live in `~/.moses-governance/data/` (see `MOSES_GOVERNANCE_HOME`). `governance_state.json.sqlite3` there, beside `governance_state.json`, is the canonical state and transition store. The JSON file is a compatibility export. Do not edit it by hand while the store exists; use the package tools or CLI. Every supported mutation must include the `generation` and `state_hash` returned by `govern_get_status` (the CLI status command prints the same values). Stale writes fail and must be reviewed against a fresh status.
 
 Run `python3 scripts/governance_store.py verify` to verify the transition and resource hashes, `status` to inspect the current snapshot, `export` to rebuild the JSON compatibility view and resource files from the verified store, and `backup --output /secure/path/governance.sqlite3` to create a consistent SQLite backup. For recovery, stop all package clients, preserve the existing files, replace the canonical `.sqlite3` database with a verified backup, then run `verify` and `export` before resuming. If the database is lost while an exported state claims non-genesis transition history, the package fails closed; restore a verified database backup before resuming writes.
 
@@ -136,7 +120,7 @@ moses-governance-mcp/
 │   ├── __init__.py
 │   ├── engine.py             ← governance logic (swap in real governance.py)
 │   └── audit.py              ← audit ledger (swap in real audit.py)
-├── data/                     ← audit JSONL files written here at runtime
+├── data/                     ← shipped constitution files (runtime state is in ~/.moses-governance/data)
 └── .well-known/
     └── mcp-server-card.json  ← server discovery
 ```

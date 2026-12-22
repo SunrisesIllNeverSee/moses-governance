@@ -70,7 +70,7 @@ All vault operations are logged to the audit trail:
 
 ## State Persistence
 
-Vault contents are stored in `data/governance_state.json` under `vault_documents`. They persist across commands within a session and are restored on `SessionStart` via `session-start.sh`.
+Vault contents are stored in the governance store (`~/.moses-governance/data/` by default) under `vault_documents`. They persist across commands within a session and are restored on `SessionStart` via `session-start.sh`.
 
 ---
 

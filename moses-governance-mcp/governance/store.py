@@ -19,6 +19,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .location import ensure_stable_store, governance_home, missing_state_message, stable_state_path
+
 GENESIS_HASH = "0" * 64
 _STATE_METADATA_KEY = "_governance_store"
 _DEFAULT_STATE = {
@@ -103,28 +105,14 @@ def default_state_path() -> Path:
     configured = os.environ.get("MOSES_GOVERNANCE_STATE_FILE")
     if configured:
         return Path(os.path.expandvars(configured)).expanduser().resolve()
-    path = Path(__file__).resolve().parent.parent / "data" / "governance_state.json"
-    _carry_over_plugin_state(path)
-    return path
-
-
-def _carry_over_plugin_state(path: Path) -> None:
-    """One-time upgrade: plugin versions before the shared store kept state in
-    <plugin root>/data/governance_state.json. Copy it into the store location
-    so an upgrade keeps the operator's mode, posture and role."""
-    if path.exists() or path.with_suffix(path.suffix + ".sqlite3").exists():
-        return
-    legacy = Path(__file__).resolve().parents[2] / "data" / "governance_state.json"
-    if legacy.is_file():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(legacy, path)
+    return ensure_stable_store()
 
 
 def _activation_marker(state_path: str | Path) -> Path:
     """A record, kept OUTSIDE the plugin directory, that governance was turned on
     for this state path. If the state later disappears (moved or deleted by a
     tool call), the hook fails closed instead of treating it as "never set up"."""
-    home = Path(os.path.expanduser(os.environ.get("MOSES_GOVERNANCE_HOME", "~/.moses-governance")))
+    home = governance_home()
     key = hashlib.sha256(str(Path(state_path).resolve()).encode("utf-8")).hexdigest()[:16]
     return home / f"active-{key}"
 
@@ -156,7 +144,18 @@ class GovernanceStore:
         self.data_root = self.state_path.parent.resolve()
         self.db_path = self.state_path.with_suffix(self.state_path.suffix + ".sqlite3")
 
+    def exists(self) -> bool:
+        """False before governance is first set up. Reading never creates a
+        store (a store switches on the SCOUT default); only a write does.
+        Raises if governance was on for this path and the state is gone."""
+        if self.db_path.exists() or self.state_path.exists():
+            return True
+        if is_marked_active(self.state_path):
+            raise CorruptStoreError(missing_state_message())
+        return False
+
     def _connect(self) -> sqlite3.Connection:
+        self.exists()
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         con = sqlite3.connect(self.db_path, timeout=15.0, isolation_level=None)
         con.row_factory = sqlite3.Row
@@ -242,6 +241,8 @@ class GovernanceStore:
         allowed_root = {"constitution.json", "core_principles.json", "amendments.jsonl"}
         for name in allowed_root:
             path = self.data_root / name
+            if not path.exists() and self.state_path == stable_state_path():
+                path = Path(__file__).resolve().parent.parent / "data" / name
             if path.is_file() and not path.is_symlink():
                 con.execute(
                     "INSERT OR IGNORE INTO resources(path,content,updated_at) VALUES(?,?,?)",
@@ -284,6 +285,9 @@ class GovernanceStore:
         return StateSnapshot(state, row["generation"], actual_hash, row["transition_hash"])
 
     def read(self) -> StateSnapshot:
+        if not self.exists():
+            state = dict(_DEFAULT_STATE)
+            return StateSnapshot(state, 0, digest_json(state), GENESIS_HASH)
         con = self._connect()
         try:
             row = con.execute("SELECT * FROM governance_state WHERE singleton=1").fetchone()
@@ -527,6 +531,8 @@ class GovernanceStore:
         return {"valid": True, "entries_checked": len(rows), "first_failure": None}
 
     def verify(self) -> dict[str, Any]:
+        if not self.exists():
+            return {"valid": True, "entries_checked": 0, "first_failure": None}
         con = self._connect()
         try:
             row = con.execute("SELECT * FROM governance_state WHERE singleton=1").fetchone()
@@ -542,7 +548,14 @@ class GovernanceStore:
 
     def inspect(self) -> dict[str, Any]:
         """Return read-only diagnostics, keeping invalid snapshots non-authoritative."""
+        try:
+            present = self.exists()
+        except CorruptStoreError as exc:
+            return {"valid": False, "reason": str(exc)}
         integrity = self.verify()
+        if not present:
+            return {"valid": True, **self.read().public_metadata(), "state": dict(_DEFAULT_STATE),
+                    "integrity": integrity}
         con = self._connect()
         try:
             row = con.execute("SELECT * FROM governance_state WHERE singleton=1").fetchone()
@@ -565,6 +578,8 @@ class GovernanceStore:
 
     def read_resource(self, relative_path: str) -> bytes | None:
         safe_rel = self._validate_resource_path(relative_path)
+        if not self.exists():
+            return None
         con = self._connect()
         try:
             self._assert_verified(con)
@@ -574,6 +589,8 @@ class GovernanceStore:
             con.close()
 
     def list_resources(self, prefix: str) -> list[str]:
+        if not self.exists():
+            return []
         con = self._connect()
         try:
             self._assert_verified(con)

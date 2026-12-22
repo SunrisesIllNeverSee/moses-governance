@@ -18,17 +18,37 @@ This plugin turns any Claude Code session into a constitutionally governed agent
 
 Your users never touch this plugin. Your agents carry it for them.
 
-## 30-Second Install
+## Install
+
+Needs `python3` (3.10 or newer) on your `PATH`, and for the MCP server these packages:
 
 ```bash
-# Local install (works now)
-claude --plugin-dir ./moses-governance
-
-# From marketplace (after acceptance)
-/plugin install moses-governance
+python3 -m pip install -r moses-governance-mcp/requirements.txt
 ```
 
-That's it. Governance is active. Run `/status` to see it.
+The plugin does not install them for you. Without them the hooks and commands still work, but the MCP server does not start and says which package is missing. If your Python refuses system-wide installs ("externally managed environment"), add `--user --break-system-packages`, or put a virtual environment that has them first on your `PATH`.
+
+**Current version, from a checkout:**
+
+```bash
+git clone https://github.com/SunrisesIllNeverSee/moses-governance.git
+claude --plugin-dir ./moses-governance
+```
+
+**Community marketplace:** the entry is named `mo-es-governance`.
+
+```bash
+claude plugin marketplace add anthropics/claude-plugins-community
+claude plugin install mo-es-governance@claude-community
+```
+
+It is pinned to a fixed commit, which can be older than the current release, and Anthropic has marked that repository deprecated in favour of [claude.ai/plugins](https://claude.ai/plugins).
+
+Governance is opt-in: nothing is enforced until you run `/govern <mode>`. Run `/status` to see the current state.
+
+## Where Your Settings Live
+
+State, audit ledger and proposals are kept in `~/.moses-governance/data/`, outside the plugin, so updating or reinstalling the plugin keeps them. Every Claude configuration folder that uses the same home directory shares them. Set `MOSES_GOVERNANCE_HOME` to move the folder. The first run after upgrading copies your earlier settings there; see the [changelog](CHANGELOG.md) for upgrade and rollback notes.
 
 ## Three Governed Agents, Ready to Deploy
 
@@ -194,7 +214,7 @@ moses-governance/
 ├── docs/                    Architecture, quickstart, enterprise use, patent notice
 ├── moses-governance-mcp/    FastMCP server — constitutional governance tools
 ├── cowork/                  Prompt-native version for Claude.ai Chat/Cowork
-└── data/                    Runtime state (gitignored)
+└── data/                    Placeholder (runtime state is in ~/.moses-governance/data)
 ```
 
 ## Examples

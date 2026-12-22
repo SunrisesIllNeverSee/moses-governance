@@ -1,6 +1,6 @@
 {
   "name": "moses-governance",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "displayName": "MO\u00a7ES\u2122 Governance",
   "description": "Governance checks for supported plugin hooks and package-managed MCP/CLI changes. State transitions are generation-checked and recorded in a hash-chained history. Hook coverage depends on host support; arbitrary shell and external writes cannot be intercepted. Permission increases and privileged constitution changes require a trusted operator identity provider, which must be configured separately.",
   "author": {
@@ -19,7 +19,12 @@
     "./agents/primary.md",
     "./agents/secondary.md"
   ],
-  "hooks": "./hooks/hooks.json",
+  "mcpServers": {
+    "moses-governance": {
+      "command": "python3",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/moses-governance-mcp/server.py"]
+    }
+  },
   "keywords": [
     "governance",
     "security",

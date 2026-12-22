@@ -1,0 +1,436 @@
+"""Installing, upgrading and connecting must never reset governance settings.
+
+Every test uses its own temporary HOME and copies of the plugin laid out like
+Claude Code's version folders.
+"""
+import hashlib
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import tomllib
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+# The state file releases before 1.2.1 shipped inside the repository.
+SHIPPED_DEFAULT = ('{\n  "mode": "None (Unrestricted)",\n  "posture": "SCOUT",\n'
+                   '  "role": "Primary",\n  "vault_documents": []\n}\n')
+BASH_PYTHON = str(Path(sys.executable).parent)
+
+
+class Machine:
+    def __init__(self, tmp: Path):
+        self.tmp = tmp.resolve()
+        self.home = self.tmp / "home"
+        self.gov = self.home / ".moses-governance"
+        self.data = self.gov / "data"
+        self.home.mkdir()
+
+    def env(self, **extra):
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith(("MOSES_", "CLAUDE_", "XAI_"))}
+        env.update({"HOME": str(self.home), "PATH": f"{BASH_PYTHON}:{os.environ['PATH']}",
+                    "PYTHONUSERBASE": str(Path(os.environ.get("PYTHONUSERBASE") or
+                                              Path(os.environ["HOME"]) / ".local"))})
+        env.update(extra)
+        return env
+
+    def install(self, version: str, config="cfg", marketplace="mk") -> Path:
+        root = self.tmp / config / "plugins" / "cache" / marketplace / "moses-governance" / version
+        for name in ("scripts", "hooks", "moses-governance-mcp", ".claude-plugin"):
+            shutil.copytree(REPO / name, root / name, ignore=shutil.ignore_patterns(
+                "__pycache__", "*.sqlite3*", "governance_state.json*", "audit_ledger*", "*.lock", "proposals"))
+        return root
+
+    def run(self, args, stdin="", env=None):
+        return subprocess.run(args, input=stdin, capture_output=True, text=True,
+                              env=env or self.env(), cwd=str(self.tmp), timeout=90)
+
+    def cli(self, root, script, *args, env=None):
+        return self.run([sys.executable, str(root / "scripts" / script), *args], env=env)
+
+    def status(self, root, env=None):
+        out = self.cli(root, "governance_store.py", "status", env=env)
+        return json.loads(out.stdout)
+
+    def hook(self, root, tool="Write", env=None, **tool_input):
+        tool_input = tool_input or {"file_path": str(self.tmp / "x.txt"), "content": "x"}
+        out = self.run(["bash", str(root / "hooks" / "pre-execute.sh")],
+                       json.dumps({"tool_name": tool, "tool_input": tool_input}), env=env)
+        if out.returncode == 2:
+            return "deny", out.stderr
+        assert out.returncode == 0, out.stderr
+        if not out.stdout.strip():
+            return "allow", ""
+        verdict = json.loads(out.stdout)["hookSpecificOutput"]
+        return verdict["permissionDecision"], verdict["permissionDecisionReason"]
+
+    def session_start(self, root):
+        out = self.run(["bash", str(root / "hooks" / "session-start.sh")])
+        assert out.returncode == 0, out.stderr
+        return out.stdout
+
+    def mcp(self, root, *calls, env=None):
+        messages = [{"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}},
+            {"jsonrpc": "2.0", "method": "notifications/initialized"}]
+        messages += [{"jsonrpc": "2.0", "id": i, "method": m, "params": p} for i, (m, p) in enumerate(calls, 1)]
+        process = subprocess.Popen([sys.executable, str(root / "moses-governance-mcp" / "server.py")],
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                   text=True, env=env or self.env(), cwd=str(self.tmp))
+        replies = {}
+        try:
+            for message in messages:  # one at a time: each call sees the last
+                process.stdin.write(json.dumps(message) + "\n")
+                process.stdin.flush()
+                while "id" in message and message["id"] not in replies:
+                    line = process.stdout.readline()
+                    assert line, "server closed the connection"
+                    reply = json.loads(line)
+                    if "id" in reply:
+                        replies[reply["id"]] = reply
+        finally:
+            process.kill()
+            process.wait()
+        return [replies[i] for i in range(len(calls) + 1)]
+
+    def configure(self, state: Path, posture="DEFENSE", mode="High Security", vault=True):
+        """Write a store the way 1.2.x did: transitions in <state>.sqlite3."""
+        code = ("import sys;sys.path.insert(0,sys.argv[1]);from governance.store import GovernanceStore as S\n"
+                "s=S(sys.argv[2])\n"
+                "def t(op,**u):\n n=s.read();s.transition(op,updates=u,expected_generation=n.generation,"
+                "expected_hash=n.state_hash,operator_confirmed=True)\n"
+                "t('cli.set_state',mode=sys.argv[3],posture='OFFENSE')\n"
+                + "t('cli.set_state',posture=sys.argv[4])\n"
+                "from governance.audit import AuditLedger,prepare_ledger\n"
+                "p=s.data_root/'audit_ledger.jsonl';prepare_ledger(p)\n"
+                "AuditLedger(p).log_action(component='t',action='t',detail={})\n")
+        env = self.env(MOSES_GOVERNANCE_HOME=str(self.gov))
+        if vault and not state.exists():  # a document the operator had loaded
+            state.parent.mkdir(parents=True, exist_ok=True)
+            state.write_text(json.dumps({"mode": "None (Unrestricted)", "posture": "SCOUT", "role": "Primary",
+                                         "vault_documents": [{"name": "doc", "content": "c"}]}))
+        out = self.run([sys.executable, "-c", code, str(REPO / "moses-governance-mcp"),
+                        str(state), mode, posture], env=env)
+        assert out.returncode == 0, out.stderr
+
+
+def state_of(root: Path) -> Path:
+    return root / "moses-governance-mcp" / "data" / "governance_state.json"
+
+
+def snapshot(folder: Path) -> dict:
+    return {p.relative_to(folder).as_posix(): p.read_bytes() for p in folder.rglob("*")
+            if p.is_file() and not p.name.endswith(("-shm", "-wal", ".lock"))}
+
+
+@pytest.fixture
+def machine(tmp_path):
+    return Machine(tmp_path)
+
+
+def test_fresh_install_is_opt_in_and_reading_creates_nothing(machine):
+    root = machine.install("1.2.3")
+    assert "Quick start" in machine.session_start(root)
+    assert machine.hook(root)[0] == "allow"
+    status = machine.status(root)
+    assert status["initialized"] is False and status["generation"] == 0 and len(status["state_hash"]) == 64
+    assert machine.cli(root, "governance_store.py", "verify").returncode == 0
+    calls = [("tools/call", {"name": n, "arguments": a}) for n, a in (
+        ("govern_get_status", {}), ("vault_list", {}), ("meta_list_proposals", {}),
+        ("meta_constitution_status", {}), ("govern_check_action", {"action_description": "read a file"}))]
+    replies = machine.mcp(root, ("tools/list", {}), *calls)
+    assert len(replies[1]["result"]["tools"]) >= 20
+    assert all(not r["result"].get("isError") for r in replies[2:])
+    assert not list(machine.gov.rglob("*.sqlite3")) and not (machine.data / "governance_state.json").exists()
+    assert not list(machine.gov.glob("active-*"))
+    assert machine.hook(root)[0] == "allow"
+
+
+def test_govern_on_a_fresh_install_uses_the_shared_folder(machine):
+    root = machine.install("1.2.3")
+    status = machine.status(root)
+    out = machine.cli(root, "governance.py", "set_state", "--mode", "high-security",
+                      "--expected-generation", str(status["generation"]), "--expected-hash", status["state_hash"])
+    assert out.returncode == 0, out.stderr
+    assert (machine.data / "governance_state.json.sqlite3").is_file()
+    assert not list(root.rglob("*.sqlite3"))
+    assert "High Security" in machine.session_start(root)
+    assert machine.hook(root)[0] == "deny"  # SCOUT
+
+
+def test_mcp_can_tighten_but_not_loosen(machine):
+    root = machine.install("1.2.3")
+    fresh = machine.status(root)
+    args = {"expected_generation": 0, "expected_hash": fresh["state_hash"]}
+    replies = machine.mcp(root, ("tools/call", {"name": "govern_set_mode", "arguments": {"mode": "high-security", **args}}))
+    assert not replies[1]["result"].get("isError")
+    now = machine.status(root)
+    args = {"expected_generation": now["generation"], "expected_hash": now["state_hash"]}
+    replies = machine.mcp(root, ("tools/call", {"name": "govern_set_posture", "arguments": {"posture": "OFFENSE", **args}}))
+    assert replies[1]["result"]["isError"]
+
+
+@pytest.mark.parametrize("version,where", [("1.1.0", "moses-governance-mcp/data"), ("1.1.0", "data"),
+                                           ("1.2.3", "moses-governance-mcp/data")])
+def test_shipped_default_is_not_a_user_choice(machine, version, where):
+    old = machine.install(version)
+    (old / where).mkdir(exist_ok=True)
+    (old / where / "governance_state.json").write_text(SHIPPED_DEFAULT)
+    root = old if version == "1.2.3" else machine.install("1.2.3")
+    assert machine.status(root)["initialized"] is False
+    assert machine.hook(root)[0] == "allow"
+    assert not (machine.data / "governance_state.json").exists()
+
+
+def test_untouched_store_from_a_status_read_is_not_carried(machine):
+    old = machine.install("1.2.2")
+    code = ("import sys;sys.path.insert(0,sys.argv[1]);from governance.store import GovernanceStore as S;"
+            "S(sys.argv[2])._connect().close()")
+    machine.run([sys.executable, "-c", code, str(REPO / "moses-governance-mcp"), str(state_of(old))])
+    assert state_of(old).with_name("governance_state.json.sqlite3").is_file()
+    root = machine.install("1.2.3")
+    assert machine.hook(root)[0] == "allow"
+
+
+def test_pre_1_2_settings_are_carried(machine):
+    old = machine.install("1.1.0")
+    (old / "data").mkdir()
+    (old / "data" / "governance_state.json").write_text(json.dumps(
+        {"mode": "High Security", "posture": "SCOUT", "role": "Observer", "vault_documents": []}))
+    root = machine.install("1.2.3")
+    status = machine.status(root)
+    assert (status["state"]["mode"], status["state"]["role"]) == ("High Security", "Observer")
+    assert machine.hook(root)[0] == "deny"
+
+
+@pytest.mark.parametrize("posture,expected", [("SCOUT", "deny"), ("DEFENSE", "allow"), ("OFFENSE", "allow")])
+def test_1_2_2_upgrade_keeps_the_whole_store(machine, posture, expected):
+    old = machine.install("1.2.2")
+    machine.configure(state_of(old), posture)
+    before = snapshot(state_of(old).parent)
+    wanted = json.loads(state_of(old).read_text())
+    root = machine.install("1.2.3")
+    assert "carried your existing state over" in machine.session_start(root)
+    assert "carried your existing state over" not in machine.session_start(root)  # said once
+    status = machine.status(root)
+    assert status["valid"] and status["state"]["posture"] == posture
+    assert status["generation"] == wanted["_governance_store"]["generation"]
+    assert status["state_hash"] == wanted["_governance_store"]["state_hash"]
+    assert status["state"]["vault_documents"][0]["name"] == "doc"
+    assert machine.cli(root, "audit.py", "verify").stdout.startswith("✓")
+    for name in ("constitution.json", "core_principles.json", "amendments.jsonl"):
+        assert (machine.data / name).read_bytes() == (state_of(old).parent / name).read_bytes()
+    assert machine.hook(root)[0] == expected
+    after = snapshot(state_of(old).parent)
+    assert all(after[k] == v for k, v in before.items() if not k.startswith("audit_ledger"))
+    key = hashlib.sha256(str(machine.data / "governance_state.json").encode()).hexdigest()[:16]
+    assert (machine.gov / f"active-{key}").is_file()
+
+
+def test_found_through_the_activation_record_in_another_marketplace(machine):
+    old = machine.install("1.2.2", marketplace="community")
+    machine.configure(state_of(old), "SCOUT")
+    root = machine.install("1.2.3", marketplace="other")
+    assert machine.status(root)["state"]["mode"] == "High Security"
+
+
+def test_migration_happens_once(machine):
+    old = machine.install("1.2.2")
+    machine.configure(state_of(old), "DEFENSE")
+    root = machine.install("1.2.3")
+    first = machine.status(root)
+    machine.configure(state_of(old), "OFFENSE", mode="Research", vault=False)  # old version keeps running
+    machine.session_start(root)
+    assert machine.status(root) == first
+
+
+def test_concurrent_first_starts_agree(machine):
+    old = machine.install("1.2.2")
+    machine.configure(state_of(old), "SCOUT")
+    root = machine.install("1.2.3")
+    event = json.dumps({"tool_name": "Write", "tool_input": {"file_path": "/tmp/x", "content": "x"}})
+    commands = [["bash", str(root / "hooks" / "pre-execute.sh")],
+                [sys.executable, str(root / "scripts" / "governance_store.py"), "status"]] * 6
+    running = [subprocess.Popen(c, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, env=machine.env(), cwd=str(machine.tmp)) for c in commands]
+    results = [p.communicate(event, timeout=90) for p in running]
+    for command, process, (out, err) in zip(commands, running, results):
+        assert process.returncode == 0, err
+        assert ('"deny"' in out) if command[0] == "bash" else ('"posture": "SCOUT"' in out), out + err
+    assert [p.name for p in machine.gov.glob("data*")] == ["data"]
+    assert not list(machine.gov.glob(".staging-*"))
+
+
+def test_two_config_dirs_share_one_state(machine):
+    one = machine.install("1.2.3", config="claude1")
+    two = machine.install("1.2.3", config="claude2")
+    status = machine.status(one)
+    machine.cli(one, "governance.py", "set_state", "--mode", "high-security",
+                "--expected-generation", "0", "--expected-hash", status["state_hash"])
+    assert machine.status(two) == machine.status(one)
+    assert machine.hook(two)[0] == "deny"
+
+
+def test_newest_of_conflicting_stores_wins_and_is_reported(machine):
+    a = machine.install("1.2.1", config="claude1")
+    b = machine.install("1.2.2", config="claude2")
+    machine.configure(state_of(b), "OFFENSE", mode="Research", vault=False)
+    machine.configure(state_of(a), "SCOUT")  # changed last
+    root = machine.install("1.2.3", config="claude3")
+    notice = machine.session_start(root)
+    assert "most recently changed" in notice and str(state_of(b)) in notice
+    assert machine.status(root)["state"]["posture"] == "SCOUT"
+
+
+def _corrupt(old):
+    db = state_of(old).with_name("governance_state.json.sqlite3")
+    con = sqlite3.connect(db)
+    con.execute("UPDATE governance_state SET state_hash=?", ("0" * 64,))
+    con.commit()
+    con.close()
+
+
+def _garble(old):
+    state_of(old).with_name("governance_state.json.sqlite3").write_bytes(b"not a database" * 100)
+
+
+def _remove(old):
+    shutil.rmtree(state_of(old).parent)
+
+
+@pytest.mark.parametrize("damage", [_corrupt, _garble, _remove])
+def test_unusable_earlier_state_fails_closed_with_a_working_way_out(machine, damage):
+    older = machine.install("1.2.0")  # looser, never to be used instead
+    (older / "data").mkdir()
+    (older / "data" / "governance_state.json").write_text(json.dumps(
+        {"mode": "None (Unrestricted)", "posture": "OFFENSE", "role": "Primary"}))
+    old = machine.install("1.2.2")
+    machine.configure(state_of(old), "SCOUT")
+    damage(old)
+    if damage is _remove:
+        shutil.rmtree(older)
+    root = machine.install("1.2.3")
+    decision, reason = machine.hook(root)
+    command = f'python3 "{root}/scripts/governance_store.py" deactivate --operator-confirmed'
+    assert decision == "deny" and command in reason, reason
+    assert not (machine.data / "governance_state.json").exists()
+    assert command in machine.session_start(root)
+    assert machine.cli(root, "governance_store.py", "status").returncode == 1
+    out = machine.cli(root, "governance.py", "set_state", "--mode", "unrestricted",
+                      "--expected-generation", "0", "--expected-hash", "0" * 64)
+    assert out.returncode != 0
+    assert machine.hook(root, "Bash", command=command)[0] == "ask"
+    assert machine.cli(root, "governance_store.py", "deactivate", "--operator-confirmed").returncode == 0
+    assert machine.hook(root)[0] == "allow"
+    assert not (machine.data / "governance_state.json").exists()
+
+
+def test_repaired_source_is_picked_up_after_a_block(machine):
+    old = machine.install("1.2.2")
+    machine.configure(state_of(old), "DEFENSE")
+    saved = machine.tmp / "saved"
+    shutil.move(state_of(old).parent, saved)
+    root = machine.install("1.2.3")
+    assert machine.hook(root)[0] == "deny"
+    shutil.move(saved, state_of(old).parent)
+    assert machine.hook(root)[0] == "allow"
+    assert machine.status(root)["state"]["posture"] == "DEFENSE"
+
+
+def test_losing_the_shared_store_is_not_refilled_from_an_older_copy(machine):
+    old = machine.install("1.2.2")
+    machine.configure(state_of(old), "OFFENSE")
+    root = machine.install("1.2.3")
+    machine.status(root)
+    shutil.rmtree(machine.data)
+    assert machine.hook(root)[0] == "deny"
+    assert not (machine.data / "governance_state.json").exists()
+
+
+def test_state_file_override_skips_the_shared_folder(machine):
+    old = machine.install("1.2.2")
+    machine.configure(state_of(old), "SCOUT")
+    root = machine.install("1.2.3")
+    env = machine.env(MOSES_GOVERNANCE_STATE_FILE=str(machine.tmp / "own" / "governance_state.json"))
+    assert machine.status(root, env=env)["initialized"] is False
+    assert not machine.data.exists()
+
+
+@pytest.mark.parametrize("custom", [False, True])
+def test_hook_protects_the_shared_folder(machine, custom):
+    root = machine.install("1.2.3")
+    gov = machine.tmp / "elsewhere" if custom else machine.gov
+    env = machine.env(**({"MOSES_GOVERNANCE_HOME": str(gov)} if custom else {}))
+    target = str(gov / "data" / "governance_state.json")
+    for tool in ("Write", "Edit", "mcp__files__write_file", "mcp__files__delete_file"):
+        assert machine.hook(root, tool, env=env, path=target)[0] == "deny", tool
+    status = machine.status(root, env=env)
+    machine.cli(root, "governance.py", "set_state", "--posture", "scout", "--expected-generation", "0",
+                "--expected-hash", status["state_hash"], env=env)
+    machine.cli(root, "governance.py", "set_state", "--posture", "defense", "--operator-confirmed",
+                "--expected-generation", "1", "--expected-hash", machine.status(root, env=env)["state_hash"], env=env)
+    commands = [f"rm -rf {gov}/data"]
+    if custom:
+        commands.append('rm -rf "$MOSES_GOVERNANCE_HOME/data"')
+    for command in commands:
+        assert machine.hook(root, "Bash", env=env, command=command)[0] == "deny", command
+
+
+def test_shell_check_without_python_agrees_with_the_resolver(machine):
+    root = machine.install("1.2.3")
+    tools = machine.tmp / "bin"
+    tools.mkdir()
+    for name in ("sh", "dirname", "ls"):
+        os.symlink(shutil.which(name), tools / name)
+
+    def without_python(**extra):
+        return machine.run([shutil.which("sh"), str(root / "hooks" / "pre-execute.sh")], "{}",
+                           env=machine.env(PATH=str(tools), **extra)).returncode
+
+    assert without_python() == 0
+    for extra in ({}, {"MOSES_GOVERNANCE_DATA_DIR": str(machine.tmp / "iso")},
+                  {"MOSES_GOVERNANCE_HOME": str(machine.tmp / "elsewhere")}):
+        env = machine.env(**extra)
+        state = Path(machine.run([sys.executable, str(root / "scripts" / "governance_paths.py")],
+                                 env=env).stdout.splitlines()[0])
+        state.parent.mkdir(parents=True, exist_ok=True)
+        state.write_text("{}")
+        assert without_python(**extra) == 2, extra
+        state.unlink()
+
+
+def test_missing_package_says_how_to_install_it(machine):
+    root = machine.install("1.2.3")
+    out = machine.run([sys.executable, "-S", str(root / "moses-governance-mcp" / "server.py")],
+                      env=machine.env(PYTHONPATH=""))
+    assert out.returncode == 1 and out.stdout == ""
+    assert "-m pip install -r" in out.stderr and "requirements.txt" in out.stderr
+
+
+def test_versions_agree():
+    def load(name):
+        return json.loads((REPO / name).read_text(encoding="utf-8"))
+
+    version = load(".claude-plugin/plugin.json")["version"]
+    for name in ("plugin.json", "marketplace.json", "moses-governance-mcp/.well-known/mcp-server-card.json"):
+        assert load(name)["version"] == version, name
+    project = tomllib.loads((REPO / "moses-governance-mcp" / "pyproject.toml").read_text())
+    assert project["project"]["version"] == version
+    assert f'version="{version}"' in (REPO / "moses-governance-mcp" / "server.py").read_text()
+    assert f"## [{version}]" in (REPO / "CHANGELOG.md").read_text()
+
+
+def test_one_server_per_way_of_loading():
+    plugin = json.loads((REPO / ".claude-plugin" / "plugin.json").read_text())
+    project = json.loads((REPO / ".mcp.json").read_text())
+    # The plugin entry replaces the same-named .mcp.json entry when installed.
+    assert set(plugin["mcpServers"]) == set(project["mcpServers"]) == {"moses-governance"}
+    assert "${CLAUDE_PLUGIN_ROOT}/" in plugin["mcpServers"]["moses-governance"]["args"][0]
+    assert "${CLAUDE_PROJECT_DIR:-.}/" in project["mcpServers"]["moses-governance"]["args"][0]
+    assert "hooks" not in plugin  # hooks/hooks.json loads by itself

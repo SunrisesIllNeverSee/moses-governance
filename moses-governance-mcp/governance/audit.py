@@ -396,7 +396,10 @@ def default_ledger_path() -> Path:
     configured = os.environ.get("MOSES_GOVERNANCE_AUDIT_FILE")
     if configured:
         return Path(os.path.expandvars(configured)).expanduser().resolve()
-    return Path(__file__).resolve().parent.parent / "data" / "audit_ledger.jsonl"
+    from .location import ensure_stable_store, stable_state_path
+    # Carry an earlier ledger over before anything appends to the new one.
+    state = stable_state_path() if os.environ.get("MOSES_GOVERNANCE_STATE_FILE") else ensure_stable_store()
+    return state.parent / "audit_ledger.jsonl"
 
 
 # ── CLI Entry Point ────────────────────────────────────────────

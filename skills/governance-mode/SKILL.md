@@ -48,7 +48,7 @@ Before executing ANY operation (especially onchain transactions, data analysis, 
    - Get active constraints by running:
      `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/governance.py" translate_mode "[MODE]"`
    - Check if the action is permitted by running:
-     `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/governance.py" check_action "[ACTION]" --state "${CLAUDE_PLUGIN_ROOT}/data/governance_state.json"`
+     `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/governance.py" check_action "[ACTION]"`
    - If `"permitted": false`: inform operator, state the `reason`, suggest alternative or mode change
    - If `"permitted": true` with conditions: state conditions before proceeding
 
@@ -74,8 +74,7 @@ Before executing ANY operation (especially onchain transactions, data analysis, 
        --mode "[MODE]" \
        --posture "[POSTURE]" \
        --role "[ROLE]" \
-       --detail "{\"description\": \"[ACTION DESCRIPTION]\", \"outcome\": \"[permitted|blocked]\"}" \
-       --ledger "${CLAUDE_PLUGIN_ROOT}/data/audit_ledger.jsonl"
+       --detail "{\"description\": \"[ACTION DESCRIPTION]\", \"outcome\": \"[permitted|blocked]\"}"
      ```
    - Report the returned hash to operator
 

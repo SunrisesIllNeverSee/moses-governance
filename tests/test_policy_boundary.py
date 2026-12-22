@@ -118,32 +118,26 @@ class PolicyBoundaryTests(unittest.TestCase):
         self.assertFalse(AuditLedger(path).verify_integrity()["valid"])
 
     def test_pre_upgrade_plugin_state_is_carried_over(self):
-        import importlib
-        from governance import store as store_mod
+        from unittest import mock
+        from governance import location, store as store_mod
         plugin = Path(self.temp.name) / "plugin"
         (plugin / "data").mkdir(parents=True)
-        (plugin / "moses-governance-mcp" / "governance").mkdir(parents=True)
-        (plugin / "data" / "governance_state.json").write_text(json.dumps(
-            {"mode": "High Security", "posture": "DEFENSE", "role": "Primary"}))
-        fake_module = plugin / "moses-governance-mcp" / "governance" / "store.py"
-        fake_module.write_text("")
-        original = store_mod.__file__
-        env = os.environ.pop("MOSES_GOVERNANCE_STATE_FILE", None)
-        try:
-            store_mod.__file__ = str(fake_module)
+        legacy = plugin / "data" / "governance_state.json"
+        legacy.write_text(json.dumps({"mode": "High Security", "posture": "DEFENSE", "role": "Primary"}))
+        home = Path(self.temp.name) / "home"
+        with mock.patch.dict(os.environ, {"MOSES_GOVERNANCE_HOME": str(home)}), \
+                mock.patch.object(location, "plugin_root", lambda: plugin):
+            os.environ.pop("MOSES_GOVERNANCE_STATE_FILE", None)
             path = store_mod.default_state_path()
-        finally:
-            store_mod.__file__ = original
-            if env is not None:
-                os.environ["MOSES_GOVERNANCE_STATE_FILE"] = env
-        self.assertEqual(path, (plugin / "moses-governance-mcp" / "data" / "governance_state.json").resolve())
-        self.assertEqual(GovernanceStore(path).read().state["posture"], "DEFENSE")
+            self.assertEqual(path, (home / "data" / "governance_state.json").resolve())
+            self.assertEqual(GovernanceStore(path).read().state["posture"], "DEFENSE")
+        self.assertTrue(legacy.is_file())  # copied, never moved
 
     def test_edited_constitution_file_is_not_trusted(self):
         from governance import meta
         target = Path(self.temp.name) / "data_root"
         target.mkdir()
-        shipped = meta.DATA_DIR / "constitution.json"
+        shipped = ROOT / "moses-governance-mcp" / "data" / "constitution.json"
         copy = target / "constitution.json"
         copy.write_bytes(shipped.read_bytes())
         original_dir, original_store = meta.DATA_DIR, meta._store

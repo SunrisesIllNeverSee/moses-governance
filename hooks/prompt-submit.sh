@@ -6,18 +6,10 @@
 # © 2026 Ello Cello LLC. Patent Pending: Serial No. 63/877,177
 
 CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
-GOVERNANCE_STATE="${CLAUDE_PLUGIN_ROOT}/moses-governance-mcp/data/governance_state.json"
+command -v python3 >/dev/null 2>&1 || exit 0
+{ read -r GOVERNANCE_STATE; read -r AUDIT_LEDGER; read -r MODE; read -r POSTURE; read -r ROLE; } < <(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/governance_paths.py")
 
-if [ -f "$GOVERNANCE_STATE" ]; then
-    python3 -c "
-import json, sys
-with open('$GOVERNANCE_STATE') as f:
-    s = json.load(f)
-mode = s.get('mode', 'None (Unrestricted)')
-posture = s.get('posture', 'SCOUT')
-role = s.get('role', 'Primary')
-if mode != 'None (Unrestricted)':
-    print(f'[GOVERNANCE ACTIVE: {mode} | {posture} | {role}]')
-" 2>/dev/null
+if [ -n "$MODE" ] && [ "$MODE" != "None (Unrestricted)" ]; then
+    echo "[GOVERNANCE ACTIVE: $MODE | $POSTURE | $ROLE]"
 fi
 exit 0
