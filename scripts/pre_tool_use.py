@@ -57,6 +57,18 @@ def _sed_is_read_only(args: list[str]) -> bool:
     return True
 
 
+# A line continued onto the next --option, as the slash commands write them. Any
+# other backslash-newline is left alone: after "\\" or inside a comment the next
+# line is a separate command.
+_CONTINUATION = re.compile(r"(?<=[ \t])\\\n(?=[ \t]*--[a-z])")
+
+
+def _one_line(command: str, root: str) -> str:
+    """Resolve the plugin-root variable and join continued option lines."""
+    command = command.replace("${CLAUDE_PLUGIN_ROOT}", root).replace("$CLAUDE_PLUGIN_ROOT", root)
+    return _CONTINUATION.sub(" ", command)
+
+
 _ASK_LOOSEN = "__ask_operator_loosen__"
 _ASK_ARCHIVE = "__ask_operator_archive__"
 _ASK_DEACTIVATE = "__ask_operator_deactivate__"
@@ -240,9 +252,7 @@ def _tool_action(tool_name: str, tool_input: dict) -> tuple[bool, str]:
         # often across continuation lines. Resolve exactly that variable (nothing
         # else) before looking for shell metacharacters.
         root = str(ROOT)
-        command = (command.replace("${CLAUDE_PLUGIN_ROOT}", root)
-                          .replace("$CLAUDE_PLUGIN_ROOT", root)
-                          .replace("\\\n", " "))
+        command = _one_line(command, root)
         # Classify by what the command does, not by where the plugin is installed:
         # an install path such as /private/tmp/... or ~/send/... must not trip the
         # keyword rules (e.g. "private" -> sensitive data), so show the variable form.
@@ -367,7 +377,7 @@ def main() -> int:
             # Governance is opt-in: until /govern is run, nothing is enforced.
             print("MO§ES governance is not active yet. Run /govern <mode> to turn it on.", file=sys.stderr)
             return 0
-        if name == "bash" and _touches_plugin_files(str(tool_input.get("command", "")).replace("${CLAUDE_PLUGIN_ROOT}", str(ROOT)).replace("$CLAUDE_PLUGIN_ROOT", str(ROOT))):
+        if name == "bash" and _touches_plugin_files(_one_line(str(tool_input.get("command", "")), str(ROOT))):
             return _decide("deny", "Shell commands may not touch MO§ES governance's own state, hooks or code. "
                                    "Use the /govern, /posture, /role and /audit commands.")
         snapshot = store.read()

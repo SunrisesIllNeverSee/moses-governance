@@ -73,7 +73,7 @@ from governance.meta import (
 
 mcp = FastMCP(
     name="moses-governance",
-    version="1.2.3",
+    version="1.2.4",
     instructions="Constitutional governance engine for AI agents — MO§ES™",
 )
 

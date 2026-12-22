@@ -14,7 +14,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "moses-governance-mcp"))
-from governance.store import GovernanceStore, GovernanceStoreError, default_state_path
+from governance.store import GovernanceStore, GovernanceStoreError, default_state_path, read_vault_file
 
 
 # ── Governance Modes ──────────────────────────────────────────
@@ -626,36 +626,41 @@ if __name__ == "__main__":
         print(_json.dumps({"updated": True, "state": {k: v for k, v in result.state.items() if k != "vault_documents"}, **result.public_metadata()}))
 
     elif args.command == "vault_load":
-        import os as _os
-        store = GovernanceStore(_os.path.expandvars(args.state) if args.state else default_state_path())
-        snapshot = store.read()
-        s = snapshot.state
-        if "vault_documents" not in s:
-            s["vault_documents"] = []
-        # Read content from file if --file provided, else use --content
-        content = args.content
-        if args.file and _os.path.exists(args.file):
-            with open(args.file, "r", encoding="utf-8") as f:
-                content = f.read()
-        # Remove existing entry with same name before adding
-        s["vault_documents"] = [d for d in s["vault_documents"] if d.get("name") != args.name]
-        s["vault_documents"].append({"name": args.name, "category": args.category, "content": content})
-        result = store.transition("cli.vault_load", updates={"vault_documents": s["vault_documents"]}, expected_generation=args.expected_generation, expected_hash=args.expected_hash, actor="governance-cli", detail={"name": args.name, "category": args.category})
-        print(_json.dumps({"loaded": args.name, "category": args.category, "vault_count": len(s["vault_documents"]), **result.public_metadata()}))
+        try:
+            import os as _os
+            store = GovernanceStore(_os.path.expandvars(args.state) if args.state else default_state_path())
+            snapshot = store.read()
+            s = snapshot.state
+            if "vault_documents" not in s:
+                s["vault_documents"] = []
+            # Read content from file if --file provided, else use --content
+            content = read_vault_file(args.file) if args.file else args.content
+            # Remove existing entry with same name before adding
+            s["vault_documents"] = [d for d in s["vault_documents"] if d.get("name") != args.name]
+            s["vault_documents"].append({"name": args.name, "category": args.category, "content": content})
+            result = store.transition("cli.vault_load", updates={"vault_documents": s["vault_documents"]}, expected_generation=args.expected_generation, expected_hash=args.expected_hash, actor="governance-cli", detail={"name": args.name, "category": args.category})
+            print(_json.dumps({"loaded": args.name, "category": args.category, "vault_count": len(s["vault_documents"]), **result.public_metadata()}))
+        except GovernanceStoreError as exc:
+            print(_json.dumps({"error": str(exc)}, ensure_ascii=False))
+            raise SystemExit(1)
 
     elif args.command == "vault_unload":
-        import os as _os
-        store = GovernanceStore(_os.path.expandvars(args.state) if args.state else default_state_path())
-        snapshot = store.read()
-        s = snapshot.state
-        before = len(s.get("vault_documents", []))
-        s["vault_documents"] = [d for d in s.get("vault_documents", []) if d.get("name") != args.name]
-        after = len(s["vault_documents"])
-        if after == before:
-            print(_json.dumps({"error": f"Document '{args.name}' not found in vault"}))
+        try:
+            import os as _os
+            store = GovernanceStore(_os.path.expandvars(args.state) if args.state else default_state_path())
+            snapshot = store.read()
+            s = snapshot.state
+            before = len(s.get("vault_documents", []))
+            s["vault_documents"] = [d for d in s.get("vault_documents", []) if d.get("name") != args.name]
+            after = len(s["vault_documents"])
+            if after == before:
+                print(_json.dumps({"error": f"Document '{args.name}' not found in vault"}))
+                raise SystemExit(1)
+            result = store.transition("cli.vault_unload", updates={"vault_documents": s["vault_documents"]}, expected_generation=args.expected_generation, expected_hash=args.expected_hash, actor="governance-cli", detail={"name": args.name})
+            print(_json.dumps({"unloaded": args.name, "vault_count": after, **result.public_metadata()}))
+        except GovernanceStoreError as exc:
+            print(_json.dumps({"error": str(exc)}, ensure_ascii=False))
             raise SystemExit(1)
-        result = store.transition("cli.vault_unload", updates={"vault_documents": s["vault_documents"]}, expected_generation=args.expected_generation, expected_hash=args.expected_hash, actor="governance-cli", detail={"name": args.name})
-        print(_json.dumps({"unloaded": args.name, "vault_count": after, **result.public_metadata()}))
 
     elif args.command == "vault_list":
         import os as _os

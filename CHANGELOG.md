@@ -4,6 +4,16 @@ All notable changes to the MO§ES™ Governance plugin will be documented in thi
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioned per [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.4] - 2026-12-22
+
+### Fixed
+- Vault load, unload and clear work again through the MCP tools, `governance.py` and `vault.py`. Each was refused with "Operation ... is resource-only." Vault operations can change only the vault documents: never mode, posture or role. SCOUT still refuses them.
+- A vault change on a fresh install is refused without creating a store, so it no longer switches on the SCOUT default before `/govern`.
+- `--file` with a path that cannot be read is an error. It used to store an empty document.
+- The command-line scripts report a refused or stale vault change as `{"error": ...}` instead of a traceback.
+- The hook no longer refuses the `/vault load` command as written over several lines. A backslash-newline now joins only a following `--option`, so it can no longer hide a second command after an escaped backslash or a comment.
+- `/vault` describes what works: a load needs a file or text, `clear` is documented, and loaded documents reach the model through `govern_assemble_context`, not through every prompt.
+
 ## [1.2.3] - 2026-12-22
 
 ### Fixed

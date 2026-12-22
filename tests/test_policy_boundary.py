@@ -352,8 +352,9 @@ class PolicyBoundaryTests(unittest.TestCase):
             self.assertEqual(json.loads(proc.stdout)["hookSpecificOutput"]["permissionDecision"], "deny", command)
 
     def test_scout_blocks_protected_write_but_preserves_governance_recovery(self):
+        self.init_default_store()
         snap = self.store.read()
-        with self.assertRaises(GovernanceStoreError):
+        with self.assertRaisesRegex(GovernanceStoreError, "SCOUT posture prohibits"):
             self.store.transition("vault.clear", updates={"vault_documents": []}, expected_generation=snap.generation, expected_hash=snap.state_hash)
         with self.assertRaises(GovernanceStoreError):
             self.store.transition("govern.set_posture", updates={"posture": "DEFENSE"}, expected_generation=snap.generation, expected_hash=snap.state_hash)

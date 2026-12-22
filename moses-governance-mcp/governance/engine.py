@@ -570,7 +570,7 @@ if __name__ == "__main__":
     import sys as _sys
     from pathlib import Path as _Path
     _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
-    from governance.store import GovernanceStore as _Store, default_state_path as _default_state_path
+    from governance.store import GovernanceStore as _Store, default_state_path as _default_state_path, read_vault_file
     _state_store = lambda: _Store(_os.path.expandvars(args.state) if args.state else _default_state_path())
 
     if args.command == "translate_mode":
@@ -624,10 +624,7 @@ if __name__ == "__main__":
         if "vault_documents" not in s:
             s["vault_documents"] = []
         # Read content from file if --file provided, else use --content
-        content = args.content
-        if args.file and _os.path.exists(args.file):
-            with open(args.file, "r", encoding="utf-8") as f:
-                content = f.read()
+        content = read_vault_file(args.file) if args.file else args.content
         # Remove existing entry with same name before adding
         s["vault_documents"] = [d for d in s["vault_documents"] if d.get("name") != args.name]
         s["vault_documents"].append({"name": args.name, "category": args.category, "content": content})
