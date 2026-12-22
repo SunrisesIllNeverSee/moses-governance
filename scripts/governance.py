@@ -595,7 +595,10 @@ if __name__ == "__main__":
                 role=args.role or "Primary",
             )
         result = check_action_permitted(args.action, state)
-        print(_json.dumps(result, indent=2))
+        blocked = GovernanceStore(default_state_path()).writes_blocked_reason()
+        if blocked:
+            result = {"permitted": False, "reason": blocked, "triggered_rules": [], "conditions": []}
+        print(_json.dumps(result, indent=2, ensure_ascii=False))
 
     elif args.command == "list_modes":
         for name in MODES:

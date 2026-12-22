@@ -33,7 +33,8 @@ def main() -> int:
         return 0
     state_path = Path(args.state) if args.state else default_state_path()
     if args.command in {"status", "verify"} and not state_path.exists() \
-            and not state_path.with_suffix(state_path.suffix + ".sqlite3").exists():
+            and not state_path.with_suffix(state_path.suffix + ".sqlite3").exists() \
+            and not GovernanceStore(state_path).writes_blocked_reason():
         # Reading status must not create a store (that would switch on SCOUT
         # before the operator ever ran /govern).
         if is_marked_active(state_path.resolve()):
@@ -45,6 +46,10 @@ def main() -> int:
                           "generation": fresh.generation, "state_hash": fresh.state_hash}))
         return 0
     store = GovernanceStore(state_path)
+    reason = store.writes_blocked_reason()
+    if reason:
+        print(json.dumps({"initialized": False, "valid": False, "reason": reason}, ensure_ascii=False))
+        return 1
     if args.command == "status":
         report = store.inspect()
         print(json.dumps(report, ensure_ascii=False, indent=2))

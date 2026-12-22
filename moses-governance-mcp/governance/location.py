@@ -136,12 +136,41 @@ def ensure_stable_store() -> Path:
 
 # -- finding earlier stores ---------------------------------------------------
 
+def _relative_home() -> str | None:
+    """MOSES_GOVERNANCE_HOME if it is set to a relative path."""
+    value = os.environ.get("MOSES_GOVERNANCE_HOME") or ""
+    if not value or os.path.isabs(value) or value == "~" or value.startswith("~/"):
+        return None
+    return value
+
+
+def unlocated_records_message(state: Path) -> str | None:
+    """With a relative MOSES_GOVERNANCE_HOME, earlier versions kept their
+    records inside whichever folder they started in. If none are found here they
+    may be in another project, so "nothing found" must not mean "turned off".
+    Returns why writes are blocked, or None.
+    (hooks/pre-execute.sh applies the same rule when python3 cannot run.)"""
+    from .store import is_marked_active
+
+    value, home = _relative_home(), governance_home()
+    if (not value or _has_store(state) or is_marked_active(state) or (home / _DONE).exists()
+            or (home / _DECLINED).exists() or _candidates(state)):
+        return None
+    return (f'MO§ES governance cannot tell whether it was turned on: MOSES_GOVERNANCE_HOME is the relative path '
+            f'"{value}" and no settings were found for it. Before 1.2.3 it meant a folder inside whichever project '
+            f'Claude Code started in, so your settings may be in another project. Protected actions are blocked. '
+            f'To recover, edit MOSES_GOVERNANCE_HOME yourself (shell profile or the "env" block of Claude Code '
+            f'settings.json) to a full path, then restart Claude Code. Use the folder that holds your earlier '
+            f'active-* files; if you never turned governance on, any full path will do, for example '
+            f'"{Path.home() / ".moses-governance"}".')
+
+
 def _record_homes() -> list[Path]:
     """Where activation records may be. Before 1.2.3 a relative
     MOSES_GOVERNANCE_HOME meant the working directory, so look there too."""
     homes = [governance_home()]
-    value = os.environ.get("MOSES_GOVERNANCE_HOME") or ""
-    if value and not os.path.isabs(value) and value != "~" and not value.startswith("~/"):
+    value = _relative_home()
+    if value:
         homes.append((Path.cwd() / value).resolve())
     return list(dict.fromkeys(homes))
 

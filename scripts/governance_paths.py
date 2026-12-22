@@ -12,7 +12,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "moses-governance-mcp"))
 from governance.audit import default_ledger_path  # noqa: E402
 from governance.location import NOTICE_NAME, governance_home, missing_state_message  # noqa: E402
-from governance.store import default_state_path, is_marked_active  # noqa: E402
+from governance.store import GovernanceStore, default_state_path, is_marked_active  # noqa: E402
 
 
 def main() -> int:
@@ -28,6 +28,10 @@ def main() -> int:
             print(claimed.read_text(encoding="utf-8").strip())
         if not state.exists() and not state.with_suffix(state.suffix + ".sqlite3").exists() and is_marked_active(state):
             print(missing_state_message())
+        else:
+            reason = GovernanceStore(state).writes_blocked_reason()
+            if reason:
+                print(reason)
         return 0
     values = ["", "", ""]
     if state.is_file():

@@ -611,16 +611,74 @@ def test_a_linked_state_file_is_dated_by_its_target(machine):
     assert _changed_on_disk(legacy) == pytest.approx(target.stat().st_mtime)
 
 
-def test_a_state_override_checks_the_ledger_that_is_written(machine):
-    root = machine.install("1.2.3")
+def _custom_state(machine, **extra):
+    """A 1.2.2 user with their own state file: the MCP server kept its ledger beside it."""
     custom = machine.tmp / "own" / "governance_state.json"
-    env = machine.env(MOSES_GOVERNANCE_STATE_FILE=str(custom))
-    code = ("import sys;sys.path.insert(0,sys.argv[1]);from governance.store import GovernanceStore as S\n"
-            "from governance.audit import default_ledger_path as d\n"
-            "assert S()._ledger_path()==d()\nassert S(sys.argv[2])._ledger_path()!=d()\n")
-    out = machine.run([sys.executable, "-c", code, str(root / "moses-governance-mcp"),
-                       str(machine.tmp / "elsewhere" / "governance_state.json")], env=env)
-    assert out.returncode == 0, out.stderr
+    machine.configure(custom, "DEFENSE")
+    env = machine.env(MOSES_GOVERNANCE_STATE_FILE=str(custom), **extra)
+    return custom, custom.parent / "audit_ledger.jsonl", env
+
+
+def _actions(ledger: Path) -> list:
+    return [json.loads(line)["action"] for line in ledger.read_text().splitlines()]
+
+
+def _tighten(machine, root, env):
+    status = machine.status(root, env=env)
+    snap = status if status.get("valid") else status["unverified_snapshot"]
+    return machine.cli(root, "governance.py", "set_state", "--posture", "scout",
+                       "--expected-generation", str(snap["generation"]), "--expected-hash", snap["state_hash"], env=env)
+
+
+def test_a_custom_state_file_keeps_its_ledger_beside_it(machine):
+    root = machine.install("1.2.3")
+    _, beside, env = _custom_state(machine)
+    before = beside.read_text()
+
+    paths = machine.cli(root, "governance_paths.py", env=env).stdout.splitlines()
+    assert paths[1] == str(beside)
+    machine.mcp(root, ("tools/call", {"name": "audit_log", "arguments": {
+        "component": "c", "action": "from_mcp", "detail": {}}}), env=env)
+    assert machine.cli(root, "audit.py", "log_action", "--action", "from_cli", env=env).returncode == 0
+    for name in ("post-execute.sh", "stop.sh"):
+        assert machine.run(["bash", str(root / "hooks" / name)], "{}", env=env).returncode == 0
+
+    assert beside.read_text().startswith(before)
+    assert _actions(beside)[-4:] == ["from_mcp", "from_cli", "post_execute", "stop"]
+    assert not (machine.data / "audit_ledger.jsonl").exists()
+
+
+def test_an_audit_override_wins_over_the_state_file(machine):
+    root = machine.install("1.2.3")
+    configured = machine.tmp / "logs" / "ledger.jsonl"
+    _, beside, env = _custom_state(machine, MOSES_GOVERNANCE_AUDIT_FILE=str(configured))
+    before = beside.read_bytes()
+    assert _tighten(machine, root, env).returncode == 0
+    machine.mcp(root, ("tools/call", {"name": "audit_log", "arguments": {
+        "component": "c", "action": "from_mcp", "detail": {}}}), env=env)
+    assert _actions(configured)[-1] == "from_mcp"
+    assert beside.read_bytes() == before
+
+
+def test_a_corrupt_ledger_beside_the_state_file_still_blocks_after_upgrade(machine):
+    root = machine.install("1.2.3")
+    _, beside, env = _custom_state(machine)
+    with beside.open("a") as f:
+        f.write("not json\n")
+    damaged = beside.read_bytes()
+
+    out = _tighten(machine, root, env)
+    assert out.returncode != 0 and "Audit ledger verification failed" in out.stdout + out.stderr
+    now = machine.status(root, env=env)
+    replies = machine.mcp(root, ("tools/call", {"name": "govern_set_posture", "arguments": {
+        "posture": "SCOUT", "expected_generation": now["generation"], "expected_hash": now["state_hash"]}}),
+        ("tools/call", {"name": "audit_verify", "arguments": {}}), env=env)
+    assert replies[1]["result"]["isError"] and "Audit ledger" in json.dumps(replies[1])
+    assert '"valid":false' in json.dumps(replies[2]).replace("\\", "").replace(" ", "")
+    verdict, why = machine.hook(root, env=env)
+    assert verdict == "deny" and "Audit ledger verification failed" in why
+    assert machine.status(root, env=env)["generation"] == now["generation"]
+    assert beside.read_bytes() == damaged
 
 
 def test_records_under_an_old_relative_home_are_still_found(machine):
@@ -650,3 +708,90 @@ def test_prompt_post_and_stop_hooks_use_the_shared_folder(machine):
     ledger = [json.loads(line) for line in (machine.data / "audit_ledger.jsonl").read_text().splitlines()]
     assert [entry["action"] for entry in ledger][-2:] == ["post_execute", "stop"]
     assert not (root / "moses-governance-mcp" / "data" / "audit_ledger.jsonl").exists()
+
+
+# -- a relative MOSES_GOVERNANCE_HOME with nothing found ----------------------
+
+def _moved_on_to_another_project(machine):
+    """Governance was on in another project folder; that install has been removed."""
+    old = machine.install("1.2.2")
+    machine.configure(state_of(old), "SCOUT")
+    records = machine.tmp / "other-project" / "governance"
+    records.parent.mkdir()
+    shutil.move(machine.gov, records)
+    shutil.rmtree(old)
+    return records
+
+
+def test_an_unlocated_relative_home_blocks_governed_writes(machine):
+    _moved_on_to_another_project(machine)
+    root = machine.install("1.2.3")
+    env = machine.env(MOSES_GOVERNANCE_HOME="./governance")
+
+    def told(text):
+        return "MOSES_GOVERNANCE_HOME" in text and "full path" in text
+
+    verdict, why = machine.hook(root, env=env)
+    assert verdict == "deny" and told(why)
+    assert machine.hook(root, "Read", env=env, file_path=str(machine.tmp / "x"))[0] == "allow"
+
+    out = machine.cli(root, "governance_store.py", "status", env=env)
+    assert out.returncode == 1 and told(json.loads(out.stdout)["reason"])
+    for command in ("verify", "export"):
+        out = machine.cli(root, "governance_store.py", command, env=env)
+        assert out.returncode == 1 and told(out.stdout), (command, out.stderr)
+    fresh_hash = "a750dec83ad3957ab062035a2fad3e66c613444c186987b85276c21edddf762e"
+    out = machine.cli(root, "governance.py", "set_state", "--mode", "high-security",
+                      "--expected-generation", "0", "--expected-hash", fresh_hash, env=env)
+    assert out.returncode != 0 and told(out.stdout + out.stderr)
+    out = machine.cli(root, "governance.py", "check_action", "read a file", env=env)
+    assert told(out.stdout)
+
+    calls = [("tools/call", {"name": n, "arguments": a}) for n, a in (
+        ("govern_get_status", {}),
+        ("govern_set_mode", {"mode": "high-security", "expected_generation": 0, "expected_hash": fresh_hash}),
+        ("govern_check_action", {"action_description": "read a file"}),
+        ("vault_list", {}), ("audit_recent", {}))]
+    replies = [r["result"] for r in machine.mcp(root, *calls, env=env)[1:]]
+    for reply in replies[:3]:
+        assert told(json.dumps(reply))
+    assert replies[1]["isError"]
+    assert not replies[0].get("isError") and not replies[3].get("isError") and not replies[4].get("isError")
+
+    out = machine.run(["bash", str(root / "hooks" / "session-start.sh")], env=env)
+    assert out.returncode == 0 and told(out.stdout)
+    assert not list(machine.tmp.rglob("home/**/*.sqlite3"))
+
+
+def test_an_unlocated_relative_home_blocks_without_python_too(machine):
+    root = machine.install("1.2.3")
+    tools = machine.tmp / "bin"
+    tools.mkdir()
+    for name in ("sh", "dirname", "ls"):
+        os.symlink(shutil.which(name), tools / name)
+    out = machine.run([shutil.which("sh"), str(root / "hooks" / "pre-execute.sh")], "{}",
+                      env=machine.env(PATH=str(tools), MOSES_GOVERNANCE_HOME="./governance"))
+    assert out.returncode == 2
+
+
+def test_a_full_path_to_the_old_records_restores_them(machine):
+    records = _moved_on_to_another_project(machine)
+    root = machine.install("1.2.3")
+    env = machine.env(MOSES_GOVERNANCE_HOME=str(records))
+    verdict, why = machine.hook(root, env=env)
+    assert verdict == "deny" and "recorded state is missing" in why and "deactivate --operator-confirmed" in why
+    assert machine.cli(root, "governance_store.py", "deactivate", "--operator-confirmed", env=env).returncode == 0
+    assert machine.hook(root, env=env)[0] == "allow"
+
+
+@pytest.mark.parametrize("home", ["full", "unset"])
+def test_someone_who_never_had_records_recovers(machine, home):
+    root = machine.install("1.2.3")
+    assert machine.hook(root, env=machine.env(MOSES_GOVERNANCE_HOME="./governance"))[0] == "deny"
+    env = machine.env(**({"MOSES_GOVERNANCE_HOME": str(machine.gov)} if home == "full" else {}))
+    assert machine.hook(root, env=env)[0] == "allow"
+    status = machine.status(root, env=env)
+    out = machine.cli(root, "governance.py", "set_state", "--mode", "high-security",
+                      "--expected-generation", "0", "--expected-hash", status["state_hash"], env=env)
+    assert out.returncode == 0, out.stderr
+    assert machine.status(root, env=env)["valid"]

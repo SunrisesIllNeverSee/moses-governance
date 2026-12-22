@@ -221,6 +221,9 @@ def govern_check_action(action_description: str, ctx: Context | None = None) -> 
     session_id = _resolve_session(ctx)
     gs = _get_session(session_id)
 
+    blocked = _store.writes_blocked_reason()
+    if blocked:
+        return {"permitted": False, "reason": blocked, "triggered_rules": [], "conditions": []}
     result = check_action_permitted(action_description, gs)
 
     _get_ledger(session_id).log_action(

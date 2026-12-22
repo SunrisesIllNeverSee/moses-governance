@@ -361,6 +361,9 @@ def main() -> int:
         if not store.db_path.exists() and not store.state_path.exists():
             if is_marked_active(store.state_path):
                 return _decide("deny", missing_state_message())
+            unlocated = store.writes_blocked_reason()
+            if unlocated:
+                return _decide("deny", unlocated)
             # Governance is opt-in: until /govern is run, nothing is enforced.
             print("MO§ES governance is not active yet. Run /govern <mode> to turn it on.", file=sys.stderr)
             return 0

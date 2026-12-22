@@ -19,7 +19,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .location import ensure_stable_store, governance_home, missing_state_message, stable_state_path
+from .location import (ensure_stable_store, governance_home, missing_state_message, stable_state_path,
+                       unlocated_records_message)
 
 GENESIS_HASH = "0" * 64
 _STATE_METADATA_KEY = "_governance_store"
@@ -144,16 +145,6 @@ class GovernanceStore:
         self.data_root = self.state_path.parent.resolve()
         self.db_path = self.state_path.with_suffix(self.state_path.suffix + ".sqlite3")
 
-    def _ledger_path(self) -> Path:
-        """The ledger the hooks and CLI write, so every caller checks that one."""
-        from .audit import default_ledger_path
-        if not os.environ.get("MOSES_GOVERNANCE_DATA_DIR"):
-            configured = os.environ.get("MOSES_GOVERNANCE_STATE_FILE")
-            if os.environ.get("MOSES_GOVERNANCE_AUDIT_FILE") or (
-                    configured and self.state_path == Path(os.path.expandvars(configured)).expanduser().resolve()):
-                return default_ledger_path()
-        return self.data_root / "audit_ledger.jsonl"
-
     def exists(self) -> bool:
         """False before governance is first set up. Reading never creates a
         store (a store switches on the SCOUT default); only a write does.
@@ -164,8 +155,19 @@ class GovernanceStore:
             raise CorruptStoreError(missing_state_message())
         return False
 
+    def writes_blocked_reason(self) -> str | None:
+        """Why nothing may be written although there is no store to enforce yet
+        (a relative MOSES_GOVERNANCE_HOME with nothing found). Reading stays
+        possible; a lost store is different and makes exists() raise."""
+        if self.db_path.exists() or self.state_path.exists():
+            return None
+        return unlocated_records_message(self.state_path)
+
     def _connect(self) -> sqlite3.Connection:
-        self.exists()
+        if not self.exists():  # about to create a store
+            reason = self.writes_blocked_reason()
+            if reason:
+                raise GovernanceStoreError(reason)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         con = sqlite3.connect(self.db_path, timeout=15.0, isolation_level=None)
         con.row_factory = sqlite3.Row
@@ -363,9 +365,9 @@ class GovernanceStore:
 
             # This is the common policy boundary. Every caller (MCP, CLI,
             # scripts, and hooks that commit state) receives identical checks.
-            from .audit import AuditLedger, prepare_ledger
+            from .audit import AuditLedger, default_ledger_path, prepare_ledger
             from .engine import GovernanceState, check_action_permitted
-            ledger = self._ledger_path()
+            ledger = default_ledger_path(self.state_path)
             prepare_ledger(ledger)
             audit = AuditLedger(ledger).verify_integrity()
             if not audit.get("valid"):
@@ -563,6 +565,9 @@ class GovernanceStore:
             present = self.exists()
         except CorruptStoreError as exc:
             return {"valid": False, "reason": str(exc)}
+        reason = self.writes_blocked_reason()
+        if reason:
+            return {"valid": False, "reason": reason}
         integrity = self.verify()
         if not present:
             return {"valid": True, **self.read().public_metadata(), "state": dict(_DEFAULT_STATE),

@@ -389,17 +389,21 @@ def _archive_locked(path: Path, integrity: dict, *, label: str, action: str) -> 
     return archive
 
 
-def default_ledger_path() -> Path:
-    data_dir = os.environ.get("MOSES_GOVERNANCE_DATA_DIR")
-    if data_dir:  # wins over MOSES_GOVERNANCE_AUDIT_FILE; see store.default_state_path
-        return Path(os.path.expandvars(data_dir)).expanduser().resolve() / "audit_ledger.jsonl"
+def default_ledger_path(state_path: str | Path | None = None) -> Path:
+    """The one place that decides which audit ledger is used: the hooks, the
+    CLI, the MCP server and the check before a state transition all ask here.
+
+    MOSES_GOVERNANCE_AUDIT_FILE wins (but never over MOSES_GOVERNANCE_DATA_DIR,
+    see store.default_state_path). Otherwise the ledger sits beside the state
+    file, ``state_path`` or the configured one."""
     configured = os.environ.get("MOSES_GOVERNANCE_AUDIT_FILE")
-    if configured:
+    if configured and not os.environ.get("MOSES_GOVERNANCE_DATA_DIR"):
         return Path(os.path.expandvars(configured)).expanduser().resolve()
-    from .location import ensure_stable_store, stable_state_path
-    # Carry an earlier ledger over before anything appends to the new one.
-    state = stable_state_path() if os.environ.get("MOSES_GOVERNANCE_STATE_FILE") else ensure_stable_store()
-    return state.parent / "audit_ledger.jsonl"
+    if state_path is None:
+        from .store import default_state_path
+        # Carries an earlier store over before anything appends to the new ledger.
+        state_path = default_state_path()
+    return Path(state_path).parent / "audit_ledger.jsonl"
 
 
 # ── CLI Entry Point ────────────────────────────────────────────
