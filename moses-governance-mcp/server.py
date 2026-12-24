@@ -73,7 +73,7 @@ from governance.meta import (
 
 mcp = FastMCP(
     name="moses-governance",
-    version="1.2.4",
+    version="1.2.5",
     instructions="Constitutional governance engine for AI agents — MO§ES™",
 )
 
@@ -338,7 +338,9 @@ def vault_list(ctx: Context | None = None) -> dict:
 @mcp.tool()
 def vault_clear(expected_generation: int | None = None, expected_hash: str | None = None, ctx: Context | None = None) -> dict:
     """
-    Clear all documents from the vault.
+    Clear all documents from the vault where the active policy permits it.
+    Policies requiring trusted operator confirmation refuse bulk clear until
+    an authenticated approval provider is available.
     Returns: {"cleared": int}
     """
     session_id = _resolve_session(ctx)

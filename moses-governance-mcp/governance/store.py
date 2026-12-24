@@ -362,6 +362,8 @@ class GovernanceStore:
         unknown = set(updates) - _ALLOWED_STATE_FIELDS
         if unknown:
             raise GovernanceStoreError(f"Unsupported state fields: {', '.join(sorted(unknown))}")
+        if "vault_documents" in updates and operation not in _VAULT_OPERATIONS:
+            raise GovernanceStoreError("Only a vault operation may change vault documents.")
         # A refused vault change must not create the store: that would switch on
         # the SCOUT default for someone who never ran /govern.
         if operation in _VAULT_OPERATIONS and not self.exists() and not self.writes_blocked_reason():
@@ -423,6 +425,38 @@ class GovernanceStore:
 
             next_state = {**current.state, **updates}
             self._validate_state(next_state)
+            # Shell hooks cannot convey authenticated operator approval to the
+            # transaction. Enforce the destructive operation here, regardless
+            # of the command spelling or the caller (CLI, MCP, library).
+            if "vault_documents" in updates:
+                before = current.state.get("vault_documents", [])
+                after = next_state["vault_documents"]
+                if operation == "vault.clear":
+                    if after:
+                        raise GovernanceStoreError("vault.clear must remove all documents, not replace them.")
+                    clear_decision = check_action_permitted("clear all vault documents", GovernanceState(**current.state))
+                    if not clear_decision.get("permitted", False):
+                        raise GovernanceStoreError(clear_decision.get("reason") or "Vault clear denied by governance policy.")
+                    if clear_decision.get("conditions"):
+                        raise GovernanceStoreError("Vault clear requires trusted operator confirmation under the active policy. "
+                                                   "No authenticated confirmation provider is configured; bulk clear is blocked.")
+                elif operation in {"vault.load", "cli.vault_load"}:
+                    # A load may add or replace one named document, but cannot
+                    # impersonate a clear or drop other documents.
+                    if not after or after[:-1] != [d for d in before if d.get("name") != after[-1].get("name")]:
+                        raise GovernanceStoreError("Vault load may only add or replace one named document.")
+                    doc = after[-1]
+                    if not isinstance(doc.get("name"), str) or not doc["name"].strip():
+                        raise GovernanceStoreError("A vault document needs a nonempty name.")
+                    if not isinstance(doc.get("category", "general"), str):
+                        raise GovernanceStoreError("Vault document category must be text.")
+                    if not isinstance(doc.get("content"), str):
+                        raise GovernanceStoreError("A vault document needs text content.")
+                    require_vault_content(doc["content"])
+                elif operation in {"vault.unload", "cli.vault_unload"}:
+                    removed = [d for d in before if d not in after]
+                    if not removed or len({d.get("name") for d in removed}) != 1 or after != [d for d in before if d.get("name") != removed[0].get("name")]:
+                        raise GovernanceStoreError("Vault unload may only remove one named document.")
             if not operator_confirmed:
                 self._authorize_state_delta(current.state, next_state)
             normalized_resources: dict[str, bytes | None] = {}

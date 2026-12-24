@@ -1,6 +1,6 @@
 {
   "name": "moses-governance",
-  "version": "1.2.4",
+  "version": "1.2.5",
   "description": "Constitutional governance engine for AI agents. Returns advisory, simulated governance decisions (mode, posture, role, action checks, commitment drift) with a hash-chained audit ledger. Decisions are simulations: the server executes nothing and grants no authority.",
   "vendor": "Ello Cello LLC",
   "homepage": "https://mos2es.com",

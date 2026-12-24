@@ -48,6 +48,10 @@ This skill activates automatically when:
 - Confirm: `Vault: [name] unloaded. Vault count: N.`
 - Log to audit trail: `vault_unload — [name]`
 
+**On `/vault clear`:**
+- Read the current policy and snapshot. The store permits bulk clear only where the active policy does not require trusted operator confirmation.
+- If it is refused, report the restriction. Do not lower governance, pass a self-approved flag, or use sequential unloads as a substitute.
+
 ## Integration with Governance Engine
 
 The vault plugs directly into `assemble_context()` in `scripts/governance.py`:
