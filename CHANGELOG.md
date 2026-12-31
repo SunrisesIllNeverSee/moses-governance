@@ -4,6 +4,12 @@ All notable changes to the MO§ES™ Governance plugin will be documented in thi
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioned per [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.5] - 2026-12-22
+
+### Security
+- Enforce the policy for clearing all vault documents inside the transactional store, independently of shell command parsing. When the policy requires trusted operator confirmation, fail closed until an authenticated approval provider exists; no agent-supplied flag can authorize it. Explicit named load/unload still follow the existing policy. Vault mutations cannot disguise a bulk clear as a different operation.
+- Do not misclassify literal Git staging paths as a vault clear; shell composition and plugin-file protections remain unchanged.
+
 ## [1.2.4] - 2026-12-22
 
 ### Fixed

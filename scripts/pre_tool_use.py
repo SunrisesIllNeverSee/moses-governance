@@ -100,6 +100,12 @@ def _clears_vault(command: str) -> bool:
         words = _shell_words(joined)
     except ValueError:
         return "vault.py" in re.sub(r"""["'\\]""", "", joined).lower()
+    # Literal Git staging paths are data, not executable Python scripts.
+    # Do not exempt shell composition, substitutions or arbitrary Git flags.
+    if (len(words) >= 3 and words[:2] == ["git", "add"]
+            and not re.search(r"[$`\n\r;|&<>]", joined)
+            and all(w == "--" or (not w.startswith("-") and not _is_operator(w)) for w in words[2:])):
+        return False
     # One plain load: its text and path are data, whatever they mention.
     if (len(words) > 2 and words[0] in {"python", "python3"} and os.path.basename(words[1]) == "vault.py"
             and words[2] == "load" and not re.search(r"[$`\n\r]", joined)

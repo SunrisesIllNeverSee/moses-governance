@@ -85,7 +85,7 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/vault.py" clear \
   --expected-hash [STATE_HASH]
 ```
 
-Modes that require confirmation for destructive actions ask the user before clearing.
+The store checks the active policy before clearing. If that policy requires trusted operator confirmation, bulk clear is refused because this version has no authenticated confirmation provider. A shell permission prompt or agent-supplied flag is not sufficient. Do not lower the policy or substitute a sequence of unloads to work around a refusal.
 
 Confirm how many documents were cleared.
 
