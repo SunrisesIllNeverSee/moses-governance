@@ -1,5 +1,7 @@
 # MO§ES™ Governance Plugin
 
+[![CodSpeed](https://img.shields.io/endpoint?url=https://codspeed.io/badge.json)](https://app.codspeed.io/SunrisesIllNeverSee/moses-governance?utm_source=badge)
+
 > Stop hoping Claude does the right thing. Start governing it.
 
 ## Why
@@ -213,8 +215,19 @@ moses-governance/
 ├── examples/                4 governance workflow examples
 ├── docs/                    Architecture, quickstart, enterprise use, patent notice
 ├── moses-governance-mcp/    FastMCP server — constitutional governance tools
+├── tests/                   pytest suite
+├── benchmarks/              Performance benchmarks (pytest-codspeed)
 ├── cowork/                  Prompt-native version for Claude.ai Chat/Cowork
 └── data/                    Placeholder (runtime state is in ~/.moses-governance/data)
+```
+
+## Benchmarks
+
+The benchmarks in `benchmarks/` measure the code that runs on every tool call: the PreToolUse hook (store read, full audit-chain verification, policy check), the audit ledger, the governance store, the policy engine and commitment scoring. They run on every pull request with [CodSpeed](https://app.codspeed.io/SunrisesIllNeverSee/moses-governance), which reports any slowdown before merge.
+
+```bash
+python3 -m pip install -r moses-governance-mcp/requirements.txt -r benchmarks/requirements.txt
+python3 -m pytest benchmarks --codspeed
 ```
 
 ## Examples
